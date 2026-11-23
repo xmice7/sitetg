@@ -1199,13 +1199,18 @@ async function fetchDekanatGrades(user_name, user_pwd) {
     for (let i = 0; i < optionsToFetch.length; i += BATCH_SIZE) {
       const batch = optionsToFetch.slice(i, i + BATCH_SIZE);
       const batchPromises = batch.map(async (opt) => {
+        const currentMonth = new Date().getMonth() + 1;
+        const targetHlf = (currentMonth >= 9 || currentMonth === 1) ? "0" : "1";
         const body = encodeForm({
           grp,
           curCourse,
           n: "7",
           sesID,
           prt: opt.value,
-          m: "-1" // За весь період
+          m: "-1", // За весь період
+          hlf: targetHlf,
+          modeView: "0",
+          grade: "0"
         });
 
         try {
@@ -1231,129 +1236,177 @@ async function fetchDekanatGrades(user_name, user_pwd) {
 
       const batchResults = await Promise.all(batchPromises);
       for (const item of batchResults) {
-        if (!item || !item.html || !item.html.includes('id="mMarks"')) continue;
+        if (!item || !item.html) continue;
 
         const { opt, html } = item;
-
-        // Check if our student is enrolled in this group/discipline
-        const rowMatch = html.match(new RegExp('<tr[^>]*data-fst=["\x27][^"\x27]*' + escSurname + '[\\s\\S]*?</tr>', 'i'))
-                         || html.match(new RegExp('<tr[^>]*>[\\s\\S]*?' + escSurname + '[\\s\\S]*?</tr>', 'i'));
-        if (!rowMatch) continue;
-
-        const rowHtml = rowMatch[0];
-
-        // Parse lesson dates and teachers from thead
-        const theadMatch = html.match(/<thead[\s\S]*?<\/thead>/i);
-        const theadHtml = theadMatch ? theadMatch[0] : "";
-        const trMatches = [...theadHtml.matchAll(/<tr[\s\S]*?<\/tr>/gi)];
-
         let teacher = "";
-        const dateHeaders = [];
-        let absenceSummaryColIdx = -1;
-
-        if (trMatches.length >= 1) {
-          const r0 = trMatches[0][0];
-          const thCols = [...r0.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/gi)];
-          for (let thIdx = 0; thIdx < thCols.length; thIdx++) {
-            const th = thCols[thIdx];
-            const hth = (th[0].match(/data-hth=["\x27]([^"\x27]*)["\x27]/i) || [])[1] || "";
-            const title = (th[0].match(/title=["\x27]([^"\x27]*)["\x27]/i) || [])[1] || "";
-            if (!teacher && (title || hth)) {
-              teacher = title || hth.split(',')[0].trim();
-            }
-            const text = stripTags(th[1]);
-            const dateMatch = text.match(/(\d{2}\.\d{2}(?:\.\d{4})?)/);
-            if (dateMatch) {
-              dateHeaders.push({
-                date: dateMatch[1],
-                hth,
-                title
-              });
-            }
-            if (/невиправд|пропуск/i.test(text) || /невиправд|пропуск/i.test(title)) {
-              absenceSummaryColIdx = thIdx;
-            }
-          }
-        }
-
-        // Lesson category types (Лек, Лаб, ПрСем, etc.)
-        const catList = [];
-        if (trMatches.length >= 3) {
-          const r2 = trMatches[2][0];
-          const thCols = [...r2.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/gi)];
-          for (const th of thCols) {
-            const text = stripTags(th[1]);
-            if (text && !text.includes("ПТК") && !text.includes("Підсум") && !text.includes("Всього") && !text.includes("Невиправд")) {
-              catList.push(text);
-            }
-          }
-        }
-
-        const tdCells = [...rowHtml.matchAll(/<td\b([^>]*)>([\s\S]*?)<\/td>/gi)];
-        const grades = [];
+        let grades = [];
         let total = 0;
         let summaryAbsences = 0;
-        const seenAbsenceItemIdx = new Set();
-        const seenGradeItemIdx = new Set();
 
-        for (let cellIdx = 0; cellIdx < tdCells.length; cellIdx++) {
-          const td = tdCells[cellIdx];
-          const attrs = td[1];
-          const content = stripTags(td[2]).trim();
+        // Check format 1: new Dekanat v5.4 student-view (#mMarksStudent)
+        if (html.includes('id="mMarksStudent"')) {
+          const totalMatch = html.match(/(?:Сума балів|Підсумковий бал)[^<]*:\s*<strong[^>]*>([\d.,]+)<\/strong>/i);
+          if (totalMatch) total = parseFloat(totalMatch[1].replace(',', '.'));
 
-          // Check for summary absences: class="f f2" or attrs includes "f2"
-          if (attrs.includes("f f2") || (attrs.includes("f2") && !attrs.includes("f1"))) {
-            const num = parseInt(content, 10);
-            if (!isNaN(num) && num > summaryAbsences) {
-              summaryAbsences = num;
-            }
-          }
+          const absenceMatch = html.match(/(?:Пропусків всього|Пропусків невиправданих)[^<]*:\s*<strong[^>]*>(\d+)<\/strong>/i);
+          if (absenceMatch) summaryAbsences = parseInt(absenceMatch[1], 10);
 
-          // Check for total score: class="f f1"
-          if (attrs.includes("f f1")) {
-            const num = parseFloat(content.replace(',', '.'));
-            if (!isNaN(num) && num > total) {
-              total = num;
-            }
-          } else if (attrs.includes("data-history") || attrs.includes("data-item")) {
-            const itemIdx = parseInt((attrs.match(/data-item=["\x27](\d+)["\x27]/i) || [])[1] || "0", 10);
-            const numVal = parseFloat(content.replace(',', '.'));
-            const date = dateHeaders[itemIdx - 1]?.date || "";
-            const cat = catList[itemIdx - 1] || "Лаб";
-            const note = dateHeaders[itemIdx - 1]?.title || "";
+          const tableMatch = html.match(/<table\b[^>]*id=["\x27]mMarksStudent["\x27][\s\S]*?<\/table>/i);
+          if (tableMatch) {
+            const tbodyMatch = tableMatch[0].match(/<tbody[\s\S]*?<\/tbody>/i);
+            const tbodyHtml = tbodyMatch ? tbodyMatch[0] : tableMatch[0];
+            const rows = [...tbodyHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)];
 
-            // Check if absence (нб/нп, н/б, н, etc.)
-            const isAbsence = /^(?:[нnНNhH]|[нnНNhH]\.|\.?[нnНNhH]|[нnНNhH][бbБB]?\/[нnНNhH]?[бbБBпpПP]?|[нnНNhH][бbБBпpПP]|не\s*був|не\s*була|п|пр)$/i.test(content) ||
-                              /пропуск|не\s*був|не\s*була/i.test(content) ||
-                              /пропуск|не\s*був|propusk|\bnb\b/i.test(attrs);
+            for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+              const rowHtml = rows[rIdx][1];
+              const cells = [...rowHtml.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map(c => stripTags(c[1]));
+              if (cells.length < 3) continue;
 
-            if (isAbsence) {
-              if (!seenAbsenceItemIdx.has(itemIdx)) {
-                seenAbsenceItemIdx.add(itemIdx);
-                grades.push({
-                  category: cat,
-                  categoryLabel: GRADE_CATEGORIES[cat]?.label || (cat === "Лек" ? "Контроль на лекції" : (cat === "Лаб" ? "Лабораторні роб." : "Практич./Семін. зан.")),
-                  date,
-                  value: "Н",
-                  isAbsence: true,
-                  note: note || "Пропуск заняття"
-                });
-              }
-            } else if (!isNaN(numVal) && numVal > 0) {
-              const gradeKey = `${itemIdx}_${numVal}_${date}`;
-              if (!seenGradeItemIdx.has(gradeKey)) {
-                seenGradeItemIdx.add(gradeKey);
-                grades.push({
-                  category: cat,
-                  categoryLabel: GRADE_CATEGORIES[cat]?.label || (cat === "Лек" ? "Контроль на лекції" : (cat === "Лаб" ? "Лабораторні роб." : "Практич./Семін. зан.")),
-                  date,
-                  value: numVal,
-                  isAbsence: false,
-                  note
-                });
+              const date = cells[0] || '';
+              const cat = cells[1] || 'Лек';
+              const mark1 = cells[2] || '';
+              const mark2 = cells[3] || '';
+              const note = cells[4] || '';
+
+              for (const mVal of [mark1, mark2].filter(Boolean)) {
+                const isAbsence = /^(?:[нnНNhH]|[нnНNhH]\.|\.?[нnНNhH]|[нnНNhH][бbБB]?\/[нnНNhH]?[бbБBпpПP]?|[нnНNhH][бbБBпpПP]|не\s*був|не\s*була|п|пр)$/i.test(mVal) ||
+                                  /пропуск|не\s*був|не\s*була/i.test(mVal);
+                const numVal = parseFloat(mVal.replace(',', '.'));
+
+                if (isAbsence) {
+                  grades.push({
+                    category: cat,
+                    categoryLabel: GRADE_CATEGORIES[cat]?.label || cat,
+                    date,
+                    value: "Н",
+                    isAbsence: true,
+                    note: note || "Пропуск заняття"
+                  });
+                } else if (!isNaN(numVal) && numVal > 0) {
+                  grades.push({
+                    category: cat,
+                    categoryLabel: GRADE_CATEGORIES[cat]?.label || cat,
+                    date,
+                    value: numVal,
+                    isAbsence: false,
+                    note: note || GRADE_CATEGORIES[cat]?.label || ""
+                  });
+                }
               }
             }
           }
+        } else if (html.includes('id="mMarks"')) {
+          // Format 2: legacy group-matrix view (#mMarks)
+          const rowMatch = html.match(new RegExp('<tr[^>]*data-fst=["\x27][^"\x27]*' + escSurname + '[\\s\\S]*?</tr>', 'i'))
+                           || html.match(new RegExp('<tr[^>]*>[\\s\\S]*?' + escSurname + '[\\s\\S]*?</tr>', 'i'));
+          if (!rowMatch) continue;
+
+          const rowHtml = rowMatch[0];
+
+          // Parse lesson dates and teachers from thead
+          const theadMatch = html.match(/<thead[\s\S]*?<\/thead>/i);
+          const theadHtml = theadMatch ? theadMatch[0] : "";
+          const trMatches = [...theadHtml.matchAll(/<tr[\s\S]*?<\/tr>/gi)];
+
+          const dateHeaders = [];
+          if (trMatches.length >= 1) {
+            const r0 = trMatches[0][0];
+            const thCols = [...r0.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/gi)];
+            for (let thIdx = 0; thIdx < thCols.length; thIdx++) {
+              const th = thCols[thIdx];
+              const hth = (th[0].match(/data-hth=["\x27]([^"\x27]*)["\x27]/i) || [])[1] || "";
+              const title = (th[0].match(/title=["\x27]([^"\x27]*)["\x27]/i) || [])[1] || "";
+              if (!teacher && (title || hth)) {
+                teacher = title || hth.split(',')[0].trim();
+              }
+              const text = stripTags(th[1]);
+              const dateMatch = text.match(/(\d{2}\.\d{2}(?:\.\d{4})?)/);
+              if (dateMatch) {
+                dateHeaders.push({
+                  date: dateMatch[1],
+                  hth,
+                  title
+                });
+              }
+            }
+          }
+
+          // Lesson category types (Лек, Лаб, ПрСем, etc.)
+          const catList = [];
+          if (trMatches.length >= 3) {
+            const r2 = trMatches[2][0];
+            const thCols = [...r2.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/gi)];
+            for (const th of thCols) {
+              const text = stripTags(th[1]);
+              if (text && !text.includes("ПТК") && !text.includes("Підсум") && !text.includes("Всього") && !text.includes("Невиправд")) {
+                catList.push(text);
+              }
+            }
+          }
+
+          const tdCells = [...rowHtml.matchAll(/<td\b([^>]*)>([\s\S]*?)<\/td>/gi)];
+          const seenAbsenceItemIdx = new Set();
+          const seenGradeItemIdx = new Set();
+
+          for (let cellIdx = 0; cellIdx < tdCells.length; cellIdx++) {
+            const td = tdCells[cellIdx];
+            const attrs = td[1];
+            const content = stripTags(td[2]).trim();
+
+            if (attrs.includes("f f2") || (attrs.includes("f2") && !attrs.includes("f1"))) {
+              const num = parseInt(content, 10);
+              if (!isNaN(num) && num > summaryAbsences) {
+                summaryAbsences = num;
+              }
+            }
+
+            if (attrs.includes("f f1")) {
+              const num = parseFloat(content.replace(',', '.'));
+              if (!isNaN(num) && num > total) {
+                total = num;
+              }
+            } else if (attrs.includes("data-history") || attrs.includes("data-item")) {
+              const itemIdx = parseInt((attrs.match(/data-item=["\x27](\d+)["\x27]/i) || [])[1] || "0", 10);
+              const numVal = parseFloat(content.replace(',', '.'));
+              const date = dateHeaders[itemIdx - 1]?.date || "";
+              const cat = catList[itemIdx - 1] || "Лаб";
+              const note = dateHeaders[itemIdx - 1]?.title || "";
+
+              const isAbsence = /^(?:[нnНNhH]|[нnНNhH]\.|\.?[нnНNhH]|[нnНNhH][бbБB]?\/[нnНNhH]?[бbБBпpПP]?|[нnНNhH][бbБBпpПP]|не\s*був|не\s*була|п|пр)$/i.test(content) ||
+                                /пропуск|не\s*був|не\s*була/i.test(content) ||
+                                /пропуск|не\s*був|propusk|\bnb\b/i.test(attrs);
+
+              if (isAbsence) {
+                if (!seenAbsenceItemIdx.has(itemIdx)) {
+                  seenAbsenceItemIdx.add(itemIdx);
+                  grades.push({
+                    category: cat,
+                    categoryLabel: GRADE_CATEGORIES[cat]?.label || (cat === "Лек" ? "Контроль на лекції" : (cat === "Лаб" ? "Лабораторні роб." : "Практич./Семін. зан.")),
+                    date,
+                    value: "Н",
+                    isAbsence: true,
+                    note: note || "Пропуск заняття"
+                  });
+                }
+              } else if (!isNaN(numVal) && numVal > 0) {
+                const gradeKey = `${itemIdx}_${numVal}_${date}`;
+                if (!seenGradeItemIdx.has(gradeKey)) {
+                  seenGradeItemIdx.add(gradeKey);
+                  grades.push({
+                    category: cat,
+                    categoryLabel: GRADE_CATEGORIES[cat]?.label || (cat === "Лек" ? "Контроль на лекції" : (cat === "Лаб" ? "Лабораторні роб." : "Практич./Семін. зан.")),
+                    date,
+                    value: numVal,
+                    isAbsence: false,
+                    note
+                  });
+                }
+              }
+            }
+          }
+        } else {
+          continue;
         }
 
         const sumGrades = grades.reduce((acc, g) => (!g.isAbsence && typeof g.value === 'number') ? acc + g.value : acc, 0);
