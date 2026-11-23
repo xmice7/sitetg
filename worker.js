@@ -84,7 +84,7 @@ function firstMatch(html, regex) {
 function parseLessonCell(cellHtml) {
   const lessons = [];
   for (const chunk of cellHtml.split(/<br>\s*<br>/i)) {
-    const subject = firstMatch(chunk, /<span class="p_name">([\s\S]*?)<\/span>/);
+    const subject = firstMatch(chunk, /<span class="(?:p_name|wish_gr[^"]*)">([\s\S]*?)<\/span>/);
     if (!subject) continue;
 
     const groupInfo = firstMatch(chunk, /<span class="gr2_name">([\s\S]*?)<\/span>/);
@@ -106,13 +106,13 @@ function parseScheduleHtml(html) {
   const header = html.match(/Розклад групи\s*<a[^>]*>([^<]+)<\/a>\s*з\s*([\d.]+)\s*по\s*([\d.]+)/);
   const days = [];
 
-  const dayRegex = /<h4>(\d{2}\.\d{2}\.\d{4})\s*<small>([^<]*)<\/small><\/h4><table[^>]*>([\s\S]*?)<\/table>/g;
+  const dayRegex = /<h4>(\d{2}\.\d{2}\.\d{4})\s*<small>([^<]*)<\/small><\/h4>[\s\S]*?<table[^>]*>([\s\S]*?)<\/table>/g;
   let dayMatch;
   while ((dayMatch = dayRegex.exec(html)) !== null) {
     const [, date, weekday, tableHtml] = dayMatch;
     const slots = [];
 
-    const rowRegex = /<tr><td>(\d+)<\/td><td>(\d{2}:\d{2})<br>(\d{2}:\d{2})<\/td><td[^>]*>([\s\S]*?)<\/td><\/tr>/g;
+    const rowRegex = /<tr>\s*<td>(\d+)<\/td>\s*<td>(\d{2}:\d{2})<br>(\d{2}:\d{2})<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>\s*<\/tr>/g;
     let rowMatch;
     while ((rowMatch = rowRegex.exec(tableHtml)) !== null) {
       const [, number, start, end, cell] = rowMatch;
