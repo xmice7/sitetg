@@ -2066,9 +2066,8 @@ async function handleDekanatRoutes(request, env, ctx) {
         // First sync baseline guard: if user has no known keys recorded yet, this is baseline snapshot!
         const isFirstSync = (knownKeysSet.size === 0);
 
-        // When user manually refreshes in the web app (isManual), they are viewing the grades directly on screen.
-        // We only send background Telegram alerts if NOT isManual.
-        if (!isManual && !isFirstSync) {
+        // Send Telegram alerts for new grades/absences (dedupe cache prevents duplicates)
+        if (!isFirstSync) {
           const newGrades = findNewGrades(cached?.data?.subjects, freshData.subjects, knownKeysSet, 180);
           if (newGrades.length > 0) {
             for (const ng of newGrades) {
@@ -2165,8 +2164,11 @@ async function handleDekanatRoutes(request, env, ctx) {
   // 6. POST/GET /dekanat/cron-run (manual or scheduled trigger)
   if (url.pathname === '/dekanat/cron-run' && (request.method === 'POST' || request.method === 'GET')) {
     const force = url.searchParams.get('force') !== '0';
+    const lastRunRaw = kv ? await globalSafeKvGet(kv, 'cron_last_run') : null;
+    let lastRun = null;
+    try { if (lastRunRaw) lastRun = JSON.parse(lastRunRaw); } catch {}
     const res = await runDekanatAutoCheck(env, ctx, { force });
-    return json(res);
+    return json({ ...res, lastCronTrigger: lastRun });
   }
 
   // 7. POST/GET /dekanat/test-notify
@@ -6088,6 +6090,9 @@ if (data === "link:site") {
 
   // ─── CRON: auto-check Dekanat grades for all users ─────────────────────────
   async scheduled(event, env, ctx) {
+    if (env?.PREFS_KV) {
+      await globalSafeKvPut(env.PREFS_KV, 'cron_last_run', JSON.stringify({ ts: Date.now(), cron: event?.cron || '' }));
+    }
     return await runDekanatAutoCheck(env, ctx, { force: false });
   },
 };
@@ -6134,6 +6139,14 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
     for (let i = 0; i < BATCH_SIZE && i < allKeys.length; i++) {
       const idx = (cursor + i) % allKeys.length;
       selectedKeys.push(allKeys[idx]);
+    }
+
+    const adminId = env.ADMIN_USER_ID ? String(env.ADMIN_USER_ID).trim() : null;
+    const adminKeyName = adminId ? `dekanat_creds:${adminId}` : null;
+    if (adminKeyName && allKeys.some(k => k.name === adminKeyName) && !selectedKeys.some(k => k.name === adminKeyName)) {
+      if (intervalIndex % 3 === 0 && selectedKeys.length > 0) {
+        selectedKeys[selectedKeys.length - 1] = { name: adminKeyName };
+      }
     }
 
     for (const key of selectedKeys) {
