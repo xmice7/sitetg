@@ -12,7 +12,7 @@
       ╚═════════╝               
 */
 
-const CACHE_NAME = 'fep-schedule-v16-ios-push-pro';
+const CACHE_NAME = 'fep-schedule-v17-turbo';
 const OFFLINE_PAGE = './index.html';
 
 const PRECACHE_URLS = [
@@ -20,9 +20,9 @@ const PRECACHE_URLS = [
     './index.html',
     './manifest.json',
     './script.js',
-    './logo.png',
+    './logo-96.png',
+    './icon-192.png',
     'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap',
-    'https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js',
     'https://telegram.org/js/telegram-web-app.js',
     'https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js',
     'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js'
@@ -36,15 +36,15 @@ const NETWORK_ONLY_PATTERNS = [
 
 self.addEventListener('install', (event) => {
     event.waitUntil(
-        caches.open(CACHE_NAME).then(async (cache) => {
-            for (const url of PRECACHE_URLS) {
-                try {
-                    await cache.add(url);
-                } catch (e) {
-                    console.warn('[SW] Не вдалось закешувати:', url, e.message);
-                }
-            }
-        })
+        caches.open(CACHE_NAME).then((cache) =>
+            Promise.allSettled(
+                PRECACHE_URLS.map((url) =>
+                    cache.add(url).catch((e) => {
+                        console.warn('[SW] Не вдалось закешувати:', url, e.message);
+                    })
+                )
+            )
+        )
     );
     self.skipWaiting();
 });
@@ -76,73 +76,67 @@ async function getCachedIndex(request) {
     );
 }
 
-// Navigation handler: Opens immediately even on weak/no internet
-async function handleNavigation(request) {
+// Instant Stale-While-Revalidate navigation: opens in ~10ms from cache even on weak/spotty mobile signal,
+// while refreshing index.html silently in the background for next visit!
+async function handleNavigation(request, event) {
     const cachedResponse = await getCachedIndex(request);
 
-    // Fast network race with 1500ms timeout
-    const fetchWithTimeout = async () => {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 1500);
-        try {
-            const response = await fetch(request, { signal: controller.signal });
-            clearTimeout(timer);
+    const networkUpdate = fetch(request)
+        .then(async (response) => {
             if (response && response.ok) {
-                const clone = response.clone();
                 const cache = await caches.open(CACHE_NAME);
-                cache.put(request, clone);
-                cache.put(OFFLINE_PAGE, response.clone());
+                await Promise.all([
+                    cache.put(request, response.clone()),
+                    cache.put(OFFLINE_PAGE, response.clone())
+                ]);
             }
             return response;
-        } catch (err) {
-            clearTimeout(timer);
-            throw err;
-        }
-    };
+        })
+        .catch(() => null);
 
     if (cachedResponse) {
-        try {
-            return await fetchWithTimeout();
-        } catch (e) {
-            return cachedResponse;
-        }
+        if (event) event.waitUntil(networkUpdate);
+        return cachedResponse;
     }
 
-    try {
-        return await fetch(request);
-    } catch (e) {
-        const fallback = await getCachedIndex(request);
-        return fallback || new Response('<h1>Офлайн</h1><p>Розклад доступний з кешу. Будь ласка, оновіть сторінку при наявності з\'єднання.</p>', {
-            headers: { 'Content-Type': 'text/html; charset=utf-8' },
-        });
-    }
+    const fresh = await networkUpdate;
+    if (fresh) return fresh;
+
+    const fallback = await getCachedIndex(request);
+    return fallback || new Response(
+        '<!DOCTYPE html><html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Офлайн</title></head><body style="background:#0b0f19;color:#f8fafc;font-family:system-ui,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:24px;text-align:center;"><div><h2>📶 Немає підключення</h2><p style="color:#94a3b8">Оновіть сторінку при появі мережі.</p></div></body></html>',
+        { headers: { 'Content-Type': 'text/html; charset=utf-8' } }
+    );
 }
 
 // Local assets handler: Stale-While-Revalidate
-async function handleLocalAsset(request) {
+async function handleLocalAsset(request, event) {
     const cached = await caches.match(request);
     const networkPromise = fetch(request).then(async (response) => {
         if (response && response.ok) {
             const cache = await caches.open(CACHE_NAME);
-            cache.put(request, response.clone());
+            await cache.put(request, response.clone());
         }
         return response;
     }).catch(() => null);
 
-    return cached || (await networkPromise);
+    if (cached) {
+        if (event) event.waitUntil(networkPromise);
+        return cached;
+    }
+    return (await networkPromise) || new Response('', { status: 504 });
 }
 
-// API handler (e.g. workers.dev for schedule/groups): Fast network with cache fallback
+// API handler (schedule/groups/teachers): Fast network with instant cache fallback
 async function handleApiRequest(request) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2500);
+    const timer = setTimeout(() => controller.abort(), 3000);
     try {
         const response = await fetch(request, { signal: controller.signal });
         clearTimeout(timer);
         if (response && response.ok) {
             const clone = response.clone();
-            const cache = await caches.open(CACHE_NAME);
-            cache.put(request, clone);
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => {});
         }
         return response;
     } catch (e) {
@@ -162,8 +156,7 @@ async function handleExternalAsset(request) {
         const response = await fetch(request);
         if (response && (response.ok || response.type === 'opaque')) {
             const clone = response.clone();
-            const cache = await caches.open(CACHE_NAME);
-            cache.put(request, clone);
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => {});
         }
         return response;
     } catch (e) {
@@ -185,28 +178,25 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // Navigation requests (HTML pages)
     if (request.mode === 'navigate') {
-        event.respondWith(handleNavigation(request));
+        event.respondWith(handleNavigation(request, event));
         return;
     }
 
     const url = new URL(request.url);
 
-    // Schedule / Groups API requests
     if (url.hostname.includes('workers.dev')) {
         event.respondWith(handleApiRequest(request));
         return;
     }
 
-    // Local static assets
-    const isLocalAsset = url.origin === self.location.origin && (url.pathname.endsWith('.js') || url.pathname.endsWith('.json') || url.pathname.endsWith('.png'));
+    const isLocalAsset = url.origin === self.location.origin &&
+        (url.pathname.endsWith('.js') || url.pathname.endsWith('.json') || url.pathname.endsWith('.png') || url.pathname.endsWith('.webp'));
     if (isLocalAsset) {
-        event.respondWith(handleLocalAsset(request));
+        event.respondWith(handleLocalAsset(request, event));
         return;
     }
 
-    // External assets & CDN
     event.respondWith(handleExternalAsset(request));
 });
 
@@ -214,7 +204,7 @@ self.addEventListener('message', (event) => {
     if (event.data === 'skipWaiting') {
         self.skipWaiting();
     }
-    if (event.data === 'getCacheVersion') {
+    if (event.data === 'getCacheVersion' && event.ports && event.ports[0]) {
         event.ports[0].postMessage({ version: CACHE_NAME });
     }
 });
@@ -234,15 +224,16 @@ self.addEventListener('push', (event) => {
     const title = data.title || 'Розклад ФЕП | Деканат';
     let iconUrl;
     try {
-        iconUrl = new URL('logo.png', self.location.href).href;
+        iconUrl = new URL('icon-192.png', self.location.href).href;
     } catch(e) {
-        iconUrl = './logo.png';
+        iconUrl = './icon-192.png';
     }
 
     const options = {
         body: data.body || '',
         icon: iconUrl,
-        tag: 'grade-' + Date.now(),
+        badge: iconUrl,
+        tag: data.tag || ('grade-' + Date.now()),
         renotify: true,
         data: { url: data.url || './' }
     };
@@ -276,4 +267,3 @@ self.addEventListener('notificationclick', (event) => {
         })
     );
 });
-

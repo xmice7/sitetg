@@ -1,21 +1,39 @@
 {
   "name": "Розклад ЛНУ",
   "short_name": "Розклад",
-  "description": "Розклад занять, викладачі, аудиторії та щоденник студентів ЛНУ",
+  "description": "Розклад занять, викладачі, аудиторії та електронний журнал студентів ЛНУ",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "background_color": "#080a10",
+  "background_color": "#0b0f19",
   "theme_color": "#3b82f6",
   "lang": "uk",
   "categories": ["education", "productivity"],
   "icons": [
     {
-      "src": "./logo.png",
-      "sizes": "1024x1024",
+      "src": "./logo-96.png",
+      "sizes": "96x96",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
+    },
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
     }
   ]
 }

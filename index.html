@@ -20,9 +20,10 @@
     <meta name="theme-color" content="#1e293b">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <link rel="icon" type="image/png" href="./logo.png">
-    <link rel="apple-touch-icon" href="./logo.png">
+    <link rel="icon" type="image/png" href="./logo-96.png">
+    <link rel="apple-touch-icon" href="./icon-192.png">
     <link rel="manifest" href="manifest.json">
+    <link rel="preconnect" href="https://telegram2.korglosa.workers.dev" crossorigin>
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <script>
         function initTelegramWebApp() {
@@ -34,18 +35,36 @@
                     if (twa.disableVerticalSwipes) {
                         twa.disableVerticalSwipes();
                     }
+                    const hasSignedInitData = !!(twa.initData && twa.initData.length > 10);
                     const u = twa.initDataUnsafe && twa.initDataUnsafe.user;
                     if (u && u.id) {
+                        let prevToken = '';
+                        try {
+                            const prev = JSON.parse(localStorage.getItem('tg_user_cache') || 'null');
+                            if (prev && String(prev.id) === String(u.id) && prev.sessionToken) prevToken = prev.sessionToken;
+                        } catch(e) {}
+                        const firstName = (u.first_name || '').trim();
+                        const lastName = (u.last_name || '').trim();
+                        const username = (u.username || '').replace(/^@/, '').trim();
+                        const fullName = [firstName, lastName].filter(Boolean).join(' ') || (username ? '@' + username : '');
+                        const displayName = username
+                            ? (fullName && fullName !== '@' + username ? `${fullName} (@${username})` : `@${username}`)
+                            : (fullName || 'Користувач');
                         const userData = {
                             id: u.id,
-                            first_name: u.first_name || '',
-                            last_name: u.last_name || '',
-                            username: u.username || '',
+                            first_name: firstName,
+                            last_name: lastName,
+                            username: username,
+                            name: fullName,
+                            full_name: fullName,
+                            display_name: displayName,
+                            photo_url: u.photo_url || '',
                             language_code: u.language_code || 'uk',
-                            auth_date: twa.initDataUnsafe.auth_date || Math.floor(Date.now() / 1000)
+                            auth_date: twa.initDataUnsafe.auth_date || Math.floor(Date.now() / 1000),
+                            ...(prevToken ? { sessionToken: prevToken } : {})
                         };
                         localStorage.setItem('tg_user_cache', JSON.stringify(userData));
-                        if ((userData.username || '').toLowerCase().replace('@', '') === 'xmice' || String(userData.id) === '918235475') {
+                        if (hasSignedInitData && (username.toLowerCase() === 'xmice' || String(userData.id) === '918235475')) {
                             localStorage.setItem('admin_unlocked_xmice', 'true');
                             localStorage.setItem('admin_authed_id', String(userData.id));
                         }
@@ -55,10 +74,25 @@
         }
         initTelegramWebApp();
         document.addEventListener('DOMContentLoaded', initTelegramWebApp);
+
+        // Lazy-load Chart.js (~205 KB) only when user opens Grades or Admin Stats
+        window._chartJsLoading = null;
+        window.ensureChartJs = function() {
+            if (window.Chart) return Promise.resolve(window.Chart);
+            if (window._chartJsLoading) return window._chartJsLoading;
+            window._chartJsLoading = new Promise((resolve, reject) => {
+                const s = document.createElement('script');
+                s.src = 'https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js';
+                s.async = true;
+                s.onload = () => resolve(window.Chart);
+                s.onerror = (err) => { window._chartJsLoading = null; reject(err); };
+                document.head.appendChild(s);
+            });
+            return window._chartJsLoading;
+        };
     </script>
     <title>Розклад ФЕП</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
     <script src="./script.js"></script>
     <script>
         // Global safe helper & offline stubs
@@ -219,11 +253,19 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
         window.fbGetUsers = async (groupId='fep13') => {
             try {
                 const apiKey = "AIzaSyBH8JKNOBWTjxSIiHNVI8LiwK8u9sPyVTo";
-                const url = `https://firestore.googleapis.com/v1/projects/telegram-xmice/databases/(default)/documents/users?key=${apiKey}&pageSize=500`;
-                const res = await fetch(url);
-                const data = await res.json();
-                if (!data.documents) return [];
-                return data.documents.map(doc => {
+                const allDocs = [];
+                let pageToken = '';
+                for (let page = 0; page < 10; page++) {
+                    const url = `https://firestore.googleapis.com/v1/projects/telegram-xmice/databases/(default)/documents/users?key=${apiKey}&pageSize=300${pageToken ? '&pageToken=' + encodeURIComponent(pageToken) : ''}`;
+                    const res = await fetch(url);
+                    if (!res.ok) break;
+                    const data = await res.json();
+                    if (Array.isArray(data.documents)) allDocs.push(...data.documents);
+                    if (!data.nextPageToken) break;
+                    pageToken = data.nextPageToken;
+                }
+                if (!allDocs.length) return [];
+                return allDocs.map(doc => {
                     const f = doc.fields || {};
                     
                     let devices = [];
@@ -237,11 +279,21 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
                             };
                         }).filter(d => d.id);
                     }
+                    const docId = f.id?.stringValue || (doc.name ? doc.name.split('/').pop() : '');
+                    const firstName = (f.first_name?.stringValue || '').trim();
+                    const lastName = (f.last_name?.stringValue || '').trim();
+                    const username = (f.username?.stringValue || '').replace(/^@/, '').trim();
+                    const name = f.name?.stringValue || f.full_name?.stringValue || [firstName, lastName].filter(Boolean).join(' ') || (username ? `@${username}` : '');
+                    const displayName = f.display_name?.stringValue || (username ? (name && name !== `@${username}` ? `${name} (@${username})` : `@${username}`) : name);
+
                     return {
-                        id: f.id?.stringValue || '',
-                        first_name: f.first_name?.stringValue || '',
-                        last_name: f.last_name?.stringValue || '',
-                        username: f.username?.stringValue || '',
+                        id: docId,
+                        name: name,
+                        full_name: f.full_name?.stringValue || name,
+                        display_name: displayName,
+                        first_name: firstName,
+                        last_name: lastName,
+                        username: username,
                         photo_url: f.photo_url?.stringValue || '',
                         last_seen: parseInt(f.last_seen?.integerValue || f.last_seen?.doubleValue || '0'),
                         last_seen_web: parseInt(f.last_seen_web?.integerValue || f.last_seen_web?.doubleValue || '0'),
@@ -287,12 +339,31 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
             return id;
         }
 
-        window.fbUpdateUserLastSeen = async (userId, group) => {
+        window.fbUpdateUserLastSeen = async (userId, group, extraUserInfo = null) => {
             try {
+                if (!userId) return;
                 const deviceId = getDeviceId();
                 const { label } = detectDevice();
                 const now = Date.now();
                 const userRef = doc(db, 'users', String(userId));
+
+                let tgUser = extraUserInfo || null;
+                if (!tgUser) {
+                    try {
+                        const twa = window.Telegram?.WebApp;
+                        if (twa?.initDataUnsafe?.user?.id && String(twa.initDataUnsafe.user.id) === String(userId)) {
+                            tgUser = twa.initDataUnsafe.user;
+                        }
+                    } catch(e) {}
+                }
+                if (!tgUser) {
+                    try {
+                        const cached = JSON.parse(localStorage.getItem('tg_user_cache') || 'null');
+                        if (cached && String(cached.id) === String(userId)) {
+                            tgUser = cached;
+                        }
+                    } catch(e) {}
+                }
 
                 const snap = await getDoc(userRef);
                 const existingData = snap.exists() ? snap.data() : {};
@@ -305,13 +376,35 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
                     { id: deviceId, label, last_seen: now }
                 ];
 
-                await setDoc(userRef, {
+                const firstName = (tgUser?.first_name || existingData.first_name || '').trim();
+                const lastName = (tgUser?.last_name || existingData.last_name || '').trim();
+                const rawUsername = (tgUser?.username || existingData.username || '').replace(/^@/, '').trim();
+                const fullName = [firstName, lastName].filter(Boolean).join(' ') || (rawUsername ? `@${rawUsername}` : '');
+                const displayName = rawUsername 
+                    ? (fullName && fullName !== `@${rawUsername}` ? `${fullName} (@${rawUsername})` : `@${rawUsername}`)
+                    : (fullName || 'Користувач');
+
+                const updatePayload = {
+                    id: String(userId),
                     last_seen: now,
                     last_seen_web: now,
                     first_seen: firstSeen,
-                    group: group || 'fep13',
+                    group: group || existingData.group || 'fep13',
                     devices: updatedDevices,
-                }, { merge: true });
+                };
+
+                if (firstName) updatePayload.first_name = firstName;
+                if (lastName) updatePayload.last_name = lastName;
+                if (rawUsername) updatePayload.username = rawUsername;
+                if (fullName) {
+                    updatePayload.name = fullName;
+                    updatePayload.full_name = fullName;
+                }
+                if (displayName) updatePayload.display_name = displayName;
+                const photoUrl = tgUser?.photo_url || existingData.photo_url || '';
+                if (photoUrl) updatePayload.photo_url = photoUrl;
+
+                await setDoc(userRef, updatePayload, { merge: true });
                 localStorage.setItem('app_first_reg_date', String(firstSeen));
             } catch(e) { console.error('fbUpdateUserLastSeen error:', e); }
         };
@@ -412,11 +505,20 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
             touch-action: manipulation;
         }
         .bg-canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; overflow: hidden; contain: strict; transform: translateZ(0); }
-        .bg-orb { position: absolute; border-radius: 50%; filter: blur(60px); opacity: var(--orb-opacity); will-change: transform; transform: translateZ(0); }
-        .bg-orb-1 { width: 420px; height: 420px; background: var(--primary,#3b82f6); top: -100px; left: -100px; animation: orbFloat1 22s linear infinite; }
-        .bg-orb-2 { width: 320px; height: 320px; background: var(--accent-purple); top: 30%; right: -80px; animation: orbFloat2 28s linear infinite; }
-        .bg-orb-3 { width: 260px; height: 260px; background: var(--accent-green); bottom: 15%; left: 20%; animation: orbFloat3 18s linear infinite; }
-        .bg-orb-4 { width: 180px; height: 180px; background: var(--primary,#3b82f6); bottom: 30%; right: 15%; animation: orbFloat1 32s linear infinite; animation-delay: -10s; }
+        .bg-orb { position: absolute; border-radius: 50%; opacity: var(--orb-opacity); will-change: transform; transform: translateZ(0); }
+        .bg-orb-1 { width: 520px; height: 520px; background: radial-gradient(circle, var(--primary,#3b82f6) 0%, transparent 70%); top: -140px; left: -140px; animation: orbFloat1 24s linear infinite; }
+        .bg-orb-2 { width: 420px; height: 420px; background: radial-gradient(circle, var(--accent-purple) 0%, transparent 70%); top: 26%; right: -120px; animation: orbFloat2 30s linear infinite; }
+        .bg-orb-3 { width: 340px; height: 340px; background: radial-gradient(circle, var(--accent-green) 0%, transparent 70%); bottom: 12%; left: 15%; animation: orbFloat3 22s linear infinite; }
+        .bg-orb-4 { width: 260px; height: 260px; background: radial-gradient(circle, var(--primary,#3b82f6) 0%, transparent 70%); bottom: 28%; right: 10%; animation: orbFloat1 34s linear infinite; animation-delay: -10s; }
+        body.tab-hidden .bg-orb { animation-play-state: paused !important; }
+        @media (prefers-reduced-motion: reduce) {
+            .bg-orb { animation: none !important; }
+        }
+        .clickable-teacher { cursor: pointer; border-radius: 7px; padding: 2px 6px; margin: -2px -6px; transition: background-color 0.18s ease, color 0.18s ease; }
+        .clickable-teacher:hover { background: var(--bg-blue); color: var(--primary); }
+        .clickable-teacher:active { transform: scale(0.97); }
+        .grade-targets-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; padding: 8px 10px; border-radius: 11px; background: var(--bg-card); border: 1px solid var(--border); font-size: 11.5px; font-weight: 700; align-items: center; }
+        .grade-target-pill { padding: 3px 8px; border-radius: 7px; font-size: 11px; font-weight: 700; display: inline-flex; align-items: center; gap: 4px; }
         @keyframes orbFloat1 { 0%{transform:translate(0,0) scale(1)} 25%{transform:translate(40px,30px) scale(1.05)} 50%{transform:translate(20px,60px) scale(0.97)} 75%{transform:translate(-20px,30px) scale(1.03)} 100%{transform:translate(0,0) scale(1)} }
         @keyframes orbFloat2 { 0%{transform:translate(0,0) scale(1)} 33%{transform:translate(-50px,40px) scale(1.08)} 66%{transform:translate(30px,-30px) scale(0.95)} 100%{transform:translate(0,0) scale(1)} }
         @keyframes orbFloat3 { 0%{transform:translate(0,0) scale(1)} 40%{transform:translate(60px,-40px) scale(1.1)} 80%{transform:translate(-30px,20px) scale(0.93)} 100%{transform:translate(0,0) scale(1)} }
@@ -3312,7 +3414,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
             <header>
                 <div class="header-top-row">
                     <div class="header-brand">
-                        <img src="./logo.png" alt="Логотип" class="site-logo" id="site-logo" title="Показати QR-код бота" role="button" tabindex="0" aria-label="Показати QR-код бота" loading="lazy" onerror="this.style.display='none'"/>
+                        <img src="./logo-96.png" width="34" height="34" alt="Логотип" class="site-logo" id="site-logo" title="Показати QR-код бота" role="button" tabindex="0" aria-label="Показати QR-код бота" decoding="async" onerror="this.style.display='none'"/>
                         <h1 id="app-title">Розклад</h1>
                     </div>
                     <div class="header-actions-wrap">
@@ -3402,7 +3504,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
         <div class="container">
             <header>
                 <div class="header-logo-row">
-                    <img src="./logo.png" alt="Логотип" class="site-logo" loading="lazy" onerror="this.style.display='none'"/>
+                    <img src="./logo-96.png" width="34" height="34" alt="Логотип" class="site-logo" loading="lazy" decoding="async" onerror="this.style.display='none'"/>
                     <h1 id="useful-secret-trigger" style="cursor:default;user-select:none;">Корисне</h1>
                 </div>
                 <p>Важливі посилання та сервіси</p>
@@ -4552,6 +4654,27 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
                             <span>➕ Додати власну пару</span>
                         </button>
                     </div>
+
+                    <div class="ios-hairline"></div>
+
+                    <!-- iCalendar (.ics) Export for iPhone / Google Calendar -->
+                    <div class="ios-item-row" style="flex-direction:column;align-items:stretch;gap:10px;" data-search-item="календар експорт ics apple google підписка айфон годинник">
+                        <div class="ios-item-left">
+                            <div class="ios-icon-box ios-icon-blue">📅</div>
+                            <div class="ios-item-text">
+                                <span class="ios-item-title">Експорт у Календар (.ics)</span>
+                                <span class="ios-item-sub">Жива підписка для iPhone, Apple Watch, Mac та Google Calendar</span>
+                            </div>
+                        </div>
+                        <div style="display:flex;gap:8px;width:100%;">
+                            <button type="button" id="btn-subscribe-ical" class="ios-action-button ios-btn-blue" style="flex:1;">
+                                <span>📲 Підписатись</span>
+                            </button>
+                            <button type="button" id="btn-copy-ical" class="ios-action-button ios-btn-gray" style="flex:1;">
+                                <span id="copy-ical-text">📋 Посилання</span>
+                            </button>
+                        </div>
+                    </div>
                 </div>
             </div>
 
@@ -4709,7 +4832,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
                     </button>
                 </div>
                 <div style="text-align:center;font-size:12px;font-weight:500;color:var(--ios-subtext);margin-top:16px;line-height:1.5;">
-                    Версія 3.0 ·<br>Schedule © 2026
+                    Версія 3.2 ·<br>Schedule © 2026
                 </div>
             </div>
 
@@ -4757,6 +4880,23 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
                 </a>
             </div>
         </div>
+    </div>
+</div>
+
+<!-- TEACHER SCHEDULE MODAL ("Де зараз викладач?") -->
+<div class="modal-overlay" id="teacher-schedule-modal" style="z-index:9055;">
+    <div class="modal-content" style="max-width:520px;display:flex;flex-direction:column;max-height:86vh;">
+        <div class="modal-header">
+            <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+                <span style="font-size:22px;">👨‍🏫</span>
+                <div style="min-width:0;">
+                    <h2 id="teacher-modal-name" style="margin:0;font-size:16.5px;font-weight:800;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Викладач</h2>
+                    <span id="teacher-modal-sub" style="font-size:11.5px;color:var(--text-muted);font-weight:500;">Розклад занять викладача у ЛНУ</span>
+                </div>
+            </div>
+            <button type="button" class="close-btn" id="close-teacher-modal" aria-label="Закрити">×</button>
+        </div>
+        <div class="modal-body" id="teacher-modal-body" style="padding:14px 18px 24px;overflow-y:auto;flex:1;"></div>
     </div>
 </div>
 
@@ -4979,43 +5119,59 @@ function haptic(type = 'light') {
     } catch(e) {}
 }
 
+function getClientAuthPayload() {
+    let initData = '';
+    let sessionToken = '';
+    try {
+        const tg = window.Telegram && window.Telegram.WebApp;
+        if (tg && tg.initData) initData = tg.initData;
+    } catch(e) {}
+    try {
+        const cached = JSON.parse(localStorage.getItem('tg_user_cache') || 'null');
+        if (cached && cached.sessionToken) sessionToken = cached.sessionToken;
+    } catch(e) {}
+    if (!sessionToken) {
+        sessionToken = storage.get('app_session_token', '');
+    }
+    return { initData, sessionToken };
+}
+
+function getClientAuthHeaders(extra = {}) {
+    const { initData, sessionToken } = getClientAuthPayload();
+    const h = { ...extra };
+    if (initData) h['X-Telegram-Init-Data'] = initData;
+    if (sessionToken) h['Authorization'] = `Bearer ${sessionToken}`;
+    return h;
+}
+
 function isUserAdmin() {
-    if (storage.get('admin_unlocked_xmice', '') === 'true') return true;
+    if (storage.get('admin_authed_pass', '')) return true;
     const ADMIN_IDS = ['918235475'];
     try {
         const tg = window.Telegram && window.Telegram.WebApp;
+        const hasSignedInitData = !!(tg && tg.initData && tg.initData.length > 10);
         const u = tg?.initDataUnsafe?.user;
-        if (u) {
+        if (hasSignedInitData && u) {
             const un = (u.username || '').toLowerCase().replace('@', '');
             if (un === 'xmice' || (u.id && ADMIN_IDS.includes(String(u.id)))) {
                 storage.set('admin_unlocked_xmice', 'true');
                 storage.set('admin_authed_id', String(u.id));
                 return true;
             }
-            const savedId = storage.get('admin_authed_id', '');
-            if (savedId && String(u.id) === savedId) {
-                storage.set('admin_unlocked_xmice', 'true');
-                return true;
-            }
         }
     } catch(e) {}
     try {
         const cached = JSON.parse(localStorage.getItem('tg_user_cache') || 'null');
-        if (cached) {
+        if (cached && cached.sessionToken) {
             const un = (cached.username || '').toLowerCase().replace('@', '');
             if (un === 'xmice' || (cached.id && ADMIN_IDS.includes(String(cached.id)))) {
                 storage.set('admin_unlocked_xmice', 'true');
                 storage.set('admin_authed_id', String(cached.id));
                 return true;
             }
-            const savedId = storage.get('admin_authed_id', '');
-            if (savedId && String(cached.id) === savedId) {
-                storage.set('admin_unlocked_xmice', 'true');
-                return true;
-            }
         }
     } catch(e) {}
-    return false;
+    return storage.get('admin_unlocked_xmice', '') === 'true';
 }
 
 const APP_ACTIVE_GROUP_KEY = 'app_active_group';
@@ -5025,8 +5181,8 @@ const LEGACY_GROUP_NAMES = Object.fromEntries(Object.entries(LEGACY_GROUP_IDS).m
 const toGroupId = (name) => LEGACY_GROUP_IDS[name] || name;
 const toGroupName = (id) => LEGACY_GROUP_NAMES[id] || id;
 
-const ACTIVE_GROUP_NAME = toGroupName(storage.get(APP_ACTIVE_GROUP_KEY, ''));
-const ACTIVE_GROUP = toGroupId(ACTIVE_GROUP_NAME);
+let ACTIVE_GROUP_NAME = toGroupName(storage.get(APP_ACTIVE_GROUP_KEY, ''));
+let ACTIVE_GROUP = toGroupId(ACTIVE_GROUP_NAME);
 
 const gKey = (groupId, suffix) => groupId ? `${groupId}_${suffix}` : suffix;
 const gget = (groupId, suffix, def) => storage.get(gKey(groupId, suffix), def);
@@ -5067,10 +5223,13 @@ const CloudSync = {
     async pull() {
         const uid = this._getUid();
         if (!uid || this._isSyncing || !navigator.onLine) return;
+        const auth = getClientAuthPayload();
+        if (!auth.initData && !auth.sessionToken) return;
         this._isSyncing = true;
         this.updateStatusUi('Завантаження...');
         try {
             const res = await fetch(`${this._workerUrl()}/user-sync?uid=${encodeURIComponent(uid)}`, {
+                headers: getClientAuthHeaders(),
                 signal: AbortSignal.timeout(3500)
             });
             if (!res.ok) { this.updateStatusUi('Готово'); return; }
@@ -5086,12 +5245,12 @@ const CloudSync = {
                 return;
             }
 
-            let reloadNeeded = false;
+            let switchedGroup = null;
             let renderNeeded = false;
 
             if (cloud.activeGroup && cloud.activeGroup !== storage.get(APP_ACTIVE_GROUP_KEY, '')) {
                 storage.set(APP_ACTIVE_GROUP_KEY, cloud.activeGroup);
-                reloadNeeded = true;
+                switchedGroup = cloud.activeGroup;
             }
             if (Array.isArray(cloud.savedGroups) && cloud.savedGroups.length > 0) {
                 storage.set(SAVED_GROUPS_KEY, JSON.stringify(cloud.savedGroups));
@@ -5131,8 +5290,10 @@ const CloudSync = {
             storage.set('cloud_sync_local_ts', String(cloudTs || Date.now()));
             this.updateStatusUi('Синхронізовано');
 
-            if (reloadNeeded) {
-                location.reload();
+            if (switchedGroup && typeof switchGroup === 'function') {
+                ACTIVE_GROUP_NAME = toGroupName(switchedGroup);
+                ACTIVE_GROUP = toGroupId(ACTIVE_GROUP_NAME);
+                await switchGroup(switchedGroup);
                 return;
             }
             if (renderNeeded) {
@@ -5157,6 +5318,8 @@ const CloudSync = {
 
     async _doPush(uid) {
         if (!uid || this._isSyncing || !navigator.onLine) return;
+        const auth = getClientAuthPayload();
+        if (!auth.initData && !auth.sessionToken) return;
         this.updateStatusUi('Збереження...');
         try {
             const activeGroup = storage.get(APP_ACTIVE_GROUP_KEY, '');
@@ -5196,8 +5359,8 @@ const CloudSync = {
 
             const res = await fetch(`${this._workerUrl()}/user-sync`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ uid, data: payload }),
+                headers: getClientAuthHeaders({ 'Content-Type': 'application/json' }),
+                body: JSON.stringify({ uid, data: payload, ...auth }),
                 signal: AbortSignal.timeout(3500)
             });
 
@@ -5872,11 +6035,175 @@ function init() {
     render();
     refreshSchedule();
     if (window.CloudSync) window.CloudSync.pull();
-    // Guard against duplicate intervals on re-init
+    // Guard against duplicate intervals & pause timers/animations in background tabs to save battery
     if (window._liveTimerInterval) clearInterval(window._liveTimerInterval);
     if (window._deadlineInterval) clearInterval(window._deadlineInterval);
     window._liveTimerInterval = setInterval(updateLiveTimers, 1000);
     window._deadlineInterval = setInterval(renderDeadlines, 30000);
+    if (!window._visBound) {
+        window._visBound = true;
+        document.addEventListener('visibilitychange', () => {
+            document.body.classList.toggle('tab-hidden', document.hidden);
+            if (document.hidden) {
+                if (window._liveTimerInterval) { clearInterval(window._liveTimerInterval); window._liveTimerInterval = null; }
+            } else {
+                updateLiveTimers();
+                if (!window._liveTimerInterval) window._liveTimerInterval = setInterval(updateLiveTimers, 1000);
+            }
+        });
+    }
+    initScheduleSwipeGestures();
+    initTeacherScheduleLookup();
+    initIcalExportUI();
+}
+
+function getIcalUrl(protocol = 'https') {
+    const workerBase = (localStorage.getItem('_worker_url') || 'https://telegram2.korglosa.workers.dev').replace(/\/$/, '');
+    const grp = state.groupName || ACTIVE_GROUP_NAME || 'ФЕП-13с';
+    const sub = state.group || 'all';
+    const eng = state.engTeacher || 'all';
+    const qs = new URLSearchParams({ group: grp, sub, eng }).toString();
+    const full = `${workerBase}/ical?${qs}`;
+    if (protocol === 'webcal') {
+        return full.replace(/^https?:\/\//i, 'webcal://');
+    }
+    return full;
+}
+
+function initIcalExportUI() {
+    const subBtn = document.getElementById('btn-subscribe-ical');
+    const copyBtn = document.getElementById('btn-copy-ical');
+    const copyTxt = document.getElementById('copy-ical-text');
+    if (subBtn && !subBtn._bound) {
+        subBtn._bound = true;
+        subBtn.addEventListener('click', () => {
+            haptic('impact');
+            const webcalUrl = getIcalUrl('webcal');
+            window.location.href = webcalUrl;
+            showGlobalToast('Відкриваємо підписку в Календарі…', '📅', 3000, 'info');
+        });
+    }
+    if (copyBtn && !copyBtn._bound) {
+        copyBtn._bound = true;
+        copyBtn.addEventListener('click', async () => {
+            const url = getIcalUrl('https');
+            try {
+                await navigator.clipboard.writeText(url);
+                haptic('success');
+                if (copyTxt) copyTxt.textContent = '✓ Скопійовано';
+                showGlobalToast('Посилання .ics скопійовано для Google/Apple Calendar!', '📋', 3200, 'success');
+                setTimeout(() => { if (copyTxt) copyTxt.textContent = '📋 Посилання'; }, 2000);
+            } catch(e) {
+                prompt('Скопіюйте посилання для підписки в Календарі:', url);
+            }
+        });
+    }
+}
+
+function initScheduleSwipeGestures() {
+    const container = document.getElementById('page-schedule');
+    if (!container || container._swipeBound) return;
+    container._swipeBound = true;
+    const tabsOrder = ['today', 'tomorrow', 'this_week', 'next_week'];
+    let sx = 0, sy = 0, tracking = false;
+    container.addEventListener('touchstart', (e) => {
+        if (e.touches.length !== 1) return;
+        if (e.target.closest('input, select, textarea, .days-nav')) return;
+        sx = e.touches[0].clientX;
+        sy = e.touches[0].clientY;
+        tracking = true;
+    }, { passive: true });
+    container.addEventListener('touchend', (e) => {
+        if (!tracking || !e.changedTouches.length) return;
+        tracking = false;
+        const dx = e.changedTouches[0].clientX - sx;
+        const dy = e.changedTouches[0].clientY - sy;
+        if (Math.abs(dx) > 68 && Math.abs(dx) > Math.abs(dy) * 1.8) {
+            const curIdx = tabsOrder.indexOf(state.tab);
+            if (curIdx === -1) return;
+            const nextIdx = dx < 0 ? curIdx + 1 : curIdx - 1;
+            if (nextIdx >= 0 && nextIdx < tabsOrder.length) {
+                state.tab = tabsOrder[nextIdx];
+                haptic('selection');
+                render();
+            }
+        }
+    }, { passive: true });
+}
+
+function initTeacherScheduleLookup() {
+    const modal = document.getElementById('teacher-schedule-modal');
+    const closeBtn = document.getElementById('close-teacher-modal');
+    const nameEl = document.getElementById('teacher-modal-name');
+    const subEl = document.getElementById('teacher-modal-sub');
+    const bodyEl = document.getElementById('teacher-modal-body');
+    if (!modal || modal._bound) return;
+    modal._bound = true;
+
+    const close = () => { modal.classList.remove('active'); };
+    if (closeBtn) closeBtn.addEventListener('click', close);
+    modal.addEventListener('click', (e) => { if (e.target === modal) close(); });
+
+    document.getElementById('schedule-container')?.addEventListener('click', async (e) => {
+        const trigger = e.target.closest('[data-teacher-lookup]');
+        if (!trigger) return;
+        const rawTeacher = trigger.dataset.teacherLookup || '';
+        if (!rawTeacher) return;
+        haptic('light');
+        if (nameEl) nameEl.textContent = rawTeacher;
+        if (subEl) subEl.textContent = 'Пошук розкладу у Деканаті ЛНУ…';
+        if (bodyEl) bodyEl.innerHTML = '<div style="text-align:center;padding:32px 16px;"><div class="grades-spinner-large"></div><div style="margin-top:12px;font-size:13px;color:var(--text-muted);font-weight:600;">Завантажуємо пари викладача…</div></div>';
+        modal.classList.add('active');
+
+        try {
+            const workerBase = localStorage.getItem('_worker_url') || 'https://telegram2.korglosa.workers.dev';
+            const res = await fetch(`${workerBase}/teacher-schedule?teacher=${encodeURIComponent(rawTeacher)}`, {
+                signal: AbortSignal.timeout(7500)
+            });
+            const data = await res.json();
+            if (!res.ok || !data.days) throw new Error(data.error || 'Не вдалося завантажити розклад');
+            if (data.teacher && nameEl) nameEl.textContent = data.teacher;
+            if (subEl) subEl.textContent = data.from && data.to ? `Період: ${data.from} – ${data.to}` : 'Розклад викладача';
+
+            const activeDays = (data.days || []).filter(d => (d.slots || []).some(s => s.lessons && s.lessons.length > 0));
+            if (!activeDays.length) {
+                bodyEl.innerHTML = '<div style="text-align:center;padding:28px 16px;color:var(--text-muted);font-size:13.5px;">📭 У розкладі Деканату на ці 2 тижні пар цього викладача не знайдено.</div>';
+                return;
+            }
+            const todayStr = formatDate(getKyivDate());
+            bodyEl.innerHTML = activeDays.map(d => {
+                const isToday = d.date === todayStr;
+                const lessonsHtml = (d.slots || []).filter(s => s.lessons && s.lessons.length).map(s =>
+                    s.lessons.map(l => `
+                        <div style="display:flex;gap:12px;padding:10px 12px;border-radius:12px;background:var(--bg-body);border:1px solid var(--border);margin-top:7px;">
+                            <div style="min-width:48px;font-weight:800;font-size:13px;color:var(--primary);line-height:1.3;">
+                                <div>${escapeHtml(s.start)}</div>
+                                <div style="font-size:11px;color:var(--text-muted);font-weight:600;">${escapeHtml(s.end)}</div>
+                            </div>
+                            <div style="flex:1;min-width:0;">
+                                <div style="font-size:13.5px;font-weight:700;color:var(--text-main);line-height:1.3;">${escapeHtml(l.subject)}</div>
+                                <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px;font-size:11.5px;color:var(--text-muted);font-weight:600;">
+                                    ${l.type ? `<span style="color:var(--accent-purple);">${escapeHtml(l.type)}</span>` : ''}
+                                    ${l.groupInfo ? `<span>👥 ${escapeHtml(l.groupInfo)}</span>` : ''}
+                                    ${l.room ? `<span style="color:var(--accent-green);">🚪 ауд. ${escapeHtml(l.room)}</span>` : ''}
+                                </div>
+                            </div>
+                        </div>
+                    `).join('')
+                ).join('');
+                return `
+                    <div style="margin-bottom:14px;">
+                        <div style="display:flex;align-items:center;justify-content:space-between;font-size:13px;font-weight:800;color:${isToday ? 'var(--primary)' : 'var(--text-main)'};padding-bottom:4px;border-bottom:1px solid var(--border);">
+                            <span>${isToday ? '🟢 Сьогодні · ' : ''}${escapeHtml(d.weekday)}, ${escapeHtml(d.date)}</span>
+                        </div>
+                        ${lessonsHtml}
+                    </div>
+                `;
+            }).join('');
+        } catch(err) {
+            if (bodyEl) bodyEl.innerHTML = `<div style="text-align:center;padding:26px 14px;color:var(--text-muted);font-size:13px;">⚠️ ${escapeHtml(err.message || 'Сервер Деканату тимчасово не відповідає')}</div>`;
+        }
+    });
 }
 
 let selectedStarsAmount = 5;
@@ -5972,11 +6299,11 @@ async function loadDonationsLeaderboard() {
                     <div class="stars-donor-info">
                         <div class="stars-donor-avatar">${rankEmoji}</div>
                         <div class="stars-donor-text">
-                            <div class="stars-donor-name">${d.name || 'Студент'}</div>
-                            <div class="stars-donor-meta">${d.group ? `${d.group} · ` : ''}${d.badge || 'Меценат'}</div>
+                            <div class="stars-donor-name">${escapeHtml(d.name || 'Студент')}</div>
+                            <div class="stars-donor-meta">${d.group ? `${escapeHtml(d.group)} · ` : ''}${escapeHtml(d.badge || 'Меценат')}</div>
                         </div>
                     </div>
-                    <div class="stars-donor-amount">${d.stars || 0} ⭐️</div>
+                    <div class="stars-donor-amount">${Number(d.stars) || 0} ⭐️</div>
                 </div>
             `;
         }).join('');
@@ -6068,7 +6395,7 @@ function initNewSettings() {
                         <div style="font-size:18px;line-height:1;flex-shrink:0;">${icon}</div>
                         <div style="min-width:0;">
                             <div style="font-size:13.5px;font-weight:600;color:var(--text-main);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-                                ${dev.label || 'Невідомий пристрій'}
+                                ${escapeHtml(dev.label || 'Невідомий пристрій')}
                             </div>
                             <div style="font-size:11.5px;color:${isThisDevice ? '#34c759' : 'var(--ios-subtext)'};font-weight:${isThisDevice ? '600' : '400'};margin-top:1px;">
                                 ${timeText}
@@ -6386,9 +6713,9 @@ function renderDayBlock(targetDate, showHeader=true) {
                 cardClasses += ' modified';
                 badges += `<span class="modified-badge">✏️ Змінено</span>`;
                 const parts = [];
-                if (mod.newTeacher) parts.push(`Викладач: ${mod.newTeacher}`);
-                if (mod.newRoom) parts.push(`Ауд: ${mod.newRoom}`);
-                if (mod.note) parts.push(mod.note);
+                if (mod.newTeacher) parts.push(`Викладач: ${escapeHtml(mod.newTeacher)}`);
+                if (mod.newRoom) parts.push(`Ауд: ${escapeHtml(mod.newRoom)}`);
+                if (mod.note) parts.push(escapeHtml(mod.note));
                 if (parts.length) cardExtra += `<div class="mod-note">📋 ${parts.join(' · ')}</div>`;
             }
         }
@@ -6404,12 +6731,13 @@ function renderDayBlock(targetDate, showHeader=true) {
         }
 
         const anns = findLessonAnn(lesson.title);
-        let annHtml = anns.map(a => `<div class="lesson-ann-note"><strong>📌 Оголошення</strong>${a.text}</div>`).join('');
+        let annHtml = anns.map(a => `<div class="lesson-ann-note"><strong>📌 Оголошення</strong>${escapeHtml(a.text)}</div>`).join('');
 
         const displayTeacher = (mod && mod.newTeacher) ? mod.newTeacher : cleanTeacher;
+        const rawLookupTeacher = (mod && mod.newTeacher) ? mod.newTeacher : (lesson.teacherFull || cleanTeacher);
         const displayRoom = (mod && mod.newRoom) ? mod.newRoom : lesson.room;
 
-        return `<div class="${cardClasses}" ${timerData}>${topBadge}<div class="lesson-card-inner"><div class="time-block"><span class="time-start">${lesson.start}</span><span class="time-end">${lesson.end}</span></div><div class="info-block">${badges?`<div class="badges">${badges}</div>`:''}<h3 class="lesson-title">${title}</h3>${displayRoom?`<div class="lesson-meta lesson-meta-room">${ICONS.room}<span>${displayRoom}</span></div>`:''} ${displayTeacher?`<div class="lesson-meta lesson-meta-teacher">${ICONS.teacher}<span title="${lesson.teacherFull}">${displayTeacher}</span></div>`:''}</div></div>${cardExtra}${annHtml}${bottomExtras}</div>`;
+        return `<div class="${cardClasses}" ${timerData}>${topBadge}<div class="lesson-card-inner"><div class="time-block"><span class="time-start">${escapeHtml(lesson.start)}</span><span class="time-end">${escapeHtml(lesson.end)}</span></div><div class="info-block">${badges?`<div class="badges">${badges}</div>`:''}<h3 class="lesson-title">${escapeHtml(title)}</h3>${displayRoom?`<div class="lesson-meta lesson-meta-room">${ICONS.room}<span>${escapeHtml(displayRoom)}</span></div>`:''} ${displayTeacher?`<div class="lesson-meta lesson-meta-teacher clickable-teacher" data-teacher-lookup="${escapeHtml(rawLookupTeacher)}" title="Натисніть, щоб подивитись розклад викладача (${escapeHtml(lesson.teacherFull || displayTeacher)})">${ICONS.teacher}<span>${escapeHtml(displayTeacher)}</span></div>`:''}</div></div>${cardExtra}${annHtml}${bottomExtras}</div>`;
     }).join('');
 
     if(isTodayKyiv) {
@@ -6562,7 +6890,7 @@ function renderDeadlines() {
         if (hours < 24) { timeStr = `⚡ Залишилось ${hours}г ${Math.floor((diff%3600000)/60000)}хв`; urgency = 'urgent'; }
         else if (days < 3) { timeStr = `⏳ Залишилось ${days}д ${hours%24}г`; urgency = 'soon'; }
         else { timeStr = `📅 Залишилось ${days} дн.`; }
-        return `<div class="deadline-card ${urgency}"><div class="deadline-icon">${urgency==='urgent'?'🔴':urgency==='soon'?'🟡':'🟢'}</div><div class="deadline-body"><div class="deadline-title">${dl.title}</div><div class="deadline-subject">${dl.subject}</div><div class="deadline-timer ${urgency}">${timeStr}</div></div></div>`;
+        return `<div class="deadline-card ${urgency}"><div class="deadline-icon">${urgency==='urgent'?'🔴':urgency==='soon'?'🟡':'🟢'}</div><div class="deadline-body"><div class="deadline-title">${escapeHtml(dl.title)}</div><div class="deadline-subject">${escapeHtml(dl.subject)}</div><div class="deadline-timer ${urgency}">${timeStr}</div></div></div>`;
     }).join('');
 }
 
@@ -6632,17 +6960,15 @@ async function saveAdminField(updates) {
     // 2. Always persist locally
     gset(gid, 'admin_cache', JSON.stringify(merged));
 
-    // 3. Dual-sync to Worker KV
+    // 3. Dual-sync to Worker KV with cryptographic auth
     try {
         const workerBase = localStorage.getItem('_worker_url') || 'https://telegram2.korglosa.workers.dev';
-        let tgUser = null;
-        try { tgUser = JSON.parse(localStorage.getItem('tg_user_cache') || 'null'); } catch(e) {}
         const adminPass = storage.get('admin_authed_pass', '');
-        const adminUser = tgUser?.username || (tgUser?.id ? String(tgUser.id) : '') || '918235475';
+        const auth = getClientAuthPayload();
         fetch(`${workerBase}/api/admin`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ adminPass, adminUser, group: gid, data: merged })
+            headers: getClientAuthHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ adminPass, ...auth, group: gid, data: merged })
         }).catch(() => null);
     } catch(e) {}
 
@@ -6765,14 +7091,6 @@ function initAdminPanel() {
         setTimeout(()=>passInput.focus(),100);
         async function checkAdminPass(){
             const val = passInput.value.trim();
-            const un = val.toLowerCase().replace('@', '');
-            if (un === 'xmice' || un === '918235475' || val === '918235475' || (storage.get('admin_authed_id','') && val === storage.get('admin_authed_id',''))) {
-                storage.set('admin_unlocked_xmice', 'true');
-                storage.set('admin_authed_pass', val);
-                document.body.removeChild(promptOverlay);
-                openAdminPanel();
-                return;
-            }
             const enc=new TextEncoder();
             const buf=await crypto.subtle.digest('SHA-256',enc.encode(val));
             const hashHex=Array.from(new Uint8Array(buf)).map(b=>b.toString(16).padStart(2,'0')).join('');
@@ -6887,7 +7205,7 @@ function initAdminPanel() {
         list.innerHTML = data.history.map(h => {
             const d = new Date(h.updatedAt);
             const dateStr = d.toLocaleDateString('uk-UA', {day:'numeric',month:'short'}) + ' ' + d.toLocaleTimeString('uk-UA', {hour:'2-digit',minute:'2-digit'});
-            return `<div class="mod-item"><div class="mod-item-info"><div class="mod-item-date">${dateStr}</div><div class="mod-item-title">${h.topic || 'Без теми'}</div></div><button class="mod-delete-btn" data-ts="${h.updatedAt}" title="Видалити">✕</button></div>`;
+            return `<div class="mod-item"><div class="mod-item-info"><div class="mod-item-date">${dateStr}</div><div class="mod-item-title">${escapeHtml(h.topic || 'Без теми')}</div></div><button class="mod-delete-btn" data-ts="${h.updatedAt}" title="Видалити">✕</button></div>`;
         }).join('');
         
         list.querySelectorAll('.mod-delete-btn').forEach(btn => {
@@ -6930,9 +7248,10 @@ function initAdminPanel() {
         renderStatsChart(stats.history||{});
     }
 
-    function renderStatsChart(history) {
+    async function renderStatsChart(history) {
         const canvas=document.getElementById('stats-chart');
         if(!canvas) return;
+        try { await window.ensureChartJs(); } catch { return; }
         const keys=Object.keys(history).sort().slice(-14);
         const labels=keys.map(k=>{const d=new Date(k);return `${d.getDate()}/${d.getMonth()+1}`;});
         const values=keys.map(k=>history[k]||0);
@@ -7009,19 +7328,17 @@ function initAdminPanel() {
             if (textSpan) textSpan.textContent = 'Відправка…';
             if (bResultMsg) bResultMsg.style.display = 'none';
 
-            let tgUser = null;
-            try { tgUser = JSON.parse(localStorage.getItem('tg_user_cache') || 'null'); } catch(e) {}
             const adminPass = storage.get('admin_authed_pass', '');
-            const adminUser = tgUser?.username || (tgUser?.id ? String(tgUser.id) : '') || (storage.get('admin_authed_id', '')) || '918235475';
+            const auth = getClientAuthPayload();
             const workerBase = localStorage.getItem('_worker_url') || 'https://telegram2.korglosa.workers.dev';
 
             try {
                 const res = await fetch(`${workerBase}/broadcast`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: getClientAuthHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify({
                         adminPass,
-                        adminUser,
+                        ...auth,
                         group: targetGroup,
                         text
                     })
@@ -7342,7 +7659,7 @@ function createGroupSearch({ input, results, onPick }) {
             const groups = await window.getSuggestionGroups(q);
             if (my !== seq) return; 
             if (!groups.length) { status('Нічого не знайдено. Спробуйте, напр. «ФЕП-1»'); return; }
-            results.innerHTML = groups.map(g => `<button type="button" class="group-search-item" data-group="${g}">${g}</button>`).join('');
+            results.innerHTML = groups.map(g => `<button type="button" class="group-search-item" data-group="${escapeHtml(g)}">${escapeHtml(g)}</button>`).join('');
         }, 250);
     });
     results.addEventListener('click', (e) => {
@@ -7441,12 +7758,13 @@ function renderSavedGroupsUI() {
     const groups = getSavedGroups();
     container.innerHTML = groups.map(g => {
         const isActive = g === state.groupName;
+        const safeG = escapeHtml(g);
         return `
             <div class="saved-group-chip ${isActive ? 'active' : ''}">
-                <button type="button" class="saved-group-select-btn" data-group="${g.replace(/"/g, '&quot;')}" title="${isActive ? 'Поточна активна група' : 'Переключитися на ' + g}">
-                    ${isActive ? '<span class="saved-group-active-dot">✓</span>' : ''}<span>${g}</span>
+                <button type="button" class="saved-group-select-btn" data-group="${safeG}" title="${isActive ? 'Поточна активна група' : 'Переключитися на ' + safeG}">
+                    ${isActive ? '<span class="saved-group-active-dot">✓</span>' : ''}<span>${safeG}</span>
                 </button>
-                <button type="button" class="saved-group-del-btn" data-del-group="${g.replace(/"/g, '&quot;')}" title="Видалити групу ${g}">✕</button>
+                <button type="button" class="saved-group-del-btn" data-del-group="${safeG}" title="Видалити групу ${safeG}">✕</button>
             </div>
         `;
     }).join('');
@@ -7488,6 +7806,8 @@ async function switchGroup(groupName) {
 
     state.scheduleGroup = gid;
     state.groupName = groupName;
+    ACTIVE_GROUP_NAME = groupName;
+    ACTIVE_GROUP = gid;
     state.group = gget(gid, 'saved_group', 'all');
     state.engTeacher = gget(gid, 'eng_teacher', 'all');
     state.color = gget(gid, 'color', 'blue');
@@ -7886,9 +8206,10 @@ function renderQuickGroupChips() {
     }
     container.innerHTML = groups.map(g => {
         const isActive = g === state.groupName;
+        const safeG = escapeHtml(g);
         return `
-            <button type="button" class="quick-group-chip-btn ${isActive ? 'active' : ''}" data-group="${g.replace(/"/g, '&quot;')}" title="${isActive ? 'Поточна активна група' : 'Перемкнутися на ' + g}">
-                ${isActive ? '<span style="font-weight:900;">✓</span>' : ''}<span>${g}</span>
+            <button type="button" class="quick-group-chip-btn ${isActive ? 'active' : ''}" data-group="${safeG}" title="${isActive ? 'Поточна активна група' : 'Перемкнутися на ' + safeG}">
+                ${isActive ? '<span style="font-weight:900;">✓</span>' : ''}<span>${safeG}</span>
             </button>
         `;
     }).join('');
@@ -8176,7 +8497,14 @@ function initWelcomeModal() {
         inner.style.transition = 'all 0.3s ease';
         inner.style.opacity = '0';
         inner.style.transform = 'scale(0.94)';
-        setTimeout(() => { modal.style.display = 'none'; location.reload(); }, 310);
+        setTimeout(() => {
+            modal.style.display = 'none';
+            if (typeof switchGroup === 'function') {
+                switchGroup(chosenGroup);
+            } else {
+                location.reload();
+            }
+        }, 310);
     }
 
     function addHover(btn, borderColor, bgColor) {
@@ -8261,6 +8589,31 @@ function renderSubjectCard(s, idx = 0) {
 
     const absencesCount = s.absencesCount ?? (s.grades || []).filter(g => g.isAbsence || g.value === 'Н' || g.value === 'н' || String(g.value).toUpperCase() === 'Н').length;
     const absenceBadgeHtml = absencesCount > 0 ? `<span class="subject-absence-badge" title="${absencesCount} ${pluralizeAbsences(absencesCount)} (Н)">🚫 ${absencesCount} Н</span>` : '';
+    const creditsText = s.credits ? ` · 🎓 ${escapeHtml(String(s.credits))} кр. ЄКТС` : '';
+
+    // Scholarship & Exam Target Calculator Pills
+    let targetsHtml = '';
+    if (total >= 90) {
+        targetsHtml = `
+            <div class="grade-targets-bar">
+                <span class="grade-target-pill" style="background:rgba(16,185,129,0.16);color:#10b981;">🏆 Відмінно (A) досягнуто! Запас: +${Math.round((total - 90) * 10) / 10} б.</span>
+            </div>`;
+    } else {
+        const need51 = Math.max(0, Math.round((51 - total) * 10) / 10);
+        const need71 = Math.max(0, Math.round((71 - total) * 10) / 10);
+        const need90 = Math.max(0, Math.round((90 - total) * 10) / 10);
+        targetsHtml = `
+            <div class="grade-targets-bar">
+                <span style="color:var(--text-muted);font-size:11px;">🎯 До цілі:</span>
+                ${need51 > 0
+                    ? `<span class="grade-target-pill" style="background:rgba(245,158,11,0.14);color:#f59e0b;">Залік (51): +${need51} б.</span>`
+                    : `<span class="grade-target-pill" style="background:rgba(16,185,129,0.14);color:#10b981;">✓ Допуск/Залік є</span>`}
+                ${need71 > 0
+                    ? `<span class="grade-target-pill" style="background:rgba(59,130,246,0.14);color:#3b82f6;">Добре (71): +${need71} б.</span>`
+                    : `<span class="grade-target-pill" style="background:rgba(59,130,246,0.14);color:#3b82f6;">✓ Добре (C/B)</span>`}
+                <span class="grade-target-pill" style="background:rgba(168,85,247,0.14);color:var(--accent-purple);">Відмінно (90): +${need90} б.</span>
+            </div>`;
+    }
 
     const gradesHtml = (s.grades && s.grades.length > 0)
         ? s.grades.map(g => {
@@ -8299,7 +8652,7 @@ function renderSubjectCard(s, idx = 0) {
             <div class="subject-grade-header">
                 <div class="subject-grade-info">
                     <div class="subject-grade-title">${escapeHtml(s.subject)}</div>
-                    ${s.teacher ? `<div class="subject-grade-teacher">👨‍🏫 ${escapeHtml(s.teacher)}</div>` : ''}
+                    ${(s.teacher || creditsText) ? `<div class="subject-grade-teacher">${s.teacher ? `👨‍🏫 ${escapeHtml(s.teacher)}` : ''}${creditsText}</div>` : ''}
                 </div>
                 <div class="subject-grade-score-wrap">
                     ${absenceBadgeHtml}
@@ -8311,6 +8664,7 @@ function renderSubjectCard(s, idx = 0) {
                 <div class="subject-progress-fill" style="width:${progressWidth}%;background:${progressColor};"></div>
             </div>
             <div class="subject-grade-details">
+                ${targetsHtml}
                 <div style="font-size:11px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;">Журнал оцінок та відвідування:</div>
                 <div class="grade-events-timeline">
                     ${gradesHtml}
@@ -8488,7 +8842,7 @@ function computeAbsencesAnalytics(subjects) {
     };
 }
 
-function renderDekanatAbsencesChart(analytics, period = 'month') {
+async function renderDekanatAbsencesChart(analytics, period = 'month') {
     const card = document.getElementById('grades-absences-card');
     const canvas = document.getElementById('grades-absences-canvas');
     const chartWrap = document.getElementById('grades-absences-chart-wrap');
@@ -8515,6 +8869,7 @@ function renderDekanatAbsencesChart(analytics, period = 'month') {
 
     if (chartWrap) chartWrap.style.display = 'block';
     if (emptyEl) emptyEl.style.display = 'none';
+    try { await window.ensureChartJs(); } catch { return; }
 
     const dataGroup = period === 'week' ? analytics.byWeek : analytics.byMonth;
     const labels = dataGroup.labels;
@@ -8779,122 +9134,55 @@ function initDekanatGrades() {
     function enrichStudentDossier(rawDossier, rawGroup, studentName) {
         const d = Object.assign({}, rawDossier || {});
         const grp = (d.group || rawGroup || (typeof state !== 'undefined' && state && state.groupName) || "").trim();
-        const sName = (studentName || d.studentName || "").trim();
-        const isKorzh = /Корж/i.test(sName) || /ФЕП-23с/i.test(grp);
 
-        // Group
         if (!d.group && grp) d.group = grp;
 
-        // University
         if (!d.university || d.university === '—') {
             d.university = 'Львівський національний університет імені Івана Франка';
         }
 
-        // Course: determined by the first digit after letters/hyphen in group name (e.g. ФЕП-23с -> 2)
         if (!d.course && grp) {
             const cm = grp.match(/[А-ЯІЇЄҐA-Z]+-?(\d)/i);
             if (cm) d.course = parseInt(cm[1], 10);
         }
 
-        // Faculty & Specialty inference
         if (!d.faculty || d.faculty === '—') {
-            if (/^ФЕ/i.test(grp)) {
-                d.faculty = 'Факультет електроніки та комп`ютерних технологій';
-            } else if (/^ПМ/i.test(grp)) {
-                d.faculty = 'Факультет прикладної математики та інформатики';
-            } else if (/^МЕ|^ЕК/i.test(grp)) {
-                d.faculty = 'Економічний факультет';
-            } else if (/^ЮР/i.test(grp)) {
-                d.faculty = 'Юридичний факультет';
-            } else if (/^ФІЛ|^ФЛ/i.test(grp)) {
-                d.faculty = 'Філологічний факультет';
-            } else if (/^ІСТ/i.test(grp)) {
-                d.faculty = 'Історичний факультет';
-            } else if (/^ХЕМ/i.test(grp)) {
-                d.faculty = 'Хімічний факультет';
-            } else if (/^ФІЗ|^АСТ/i.test(grp)) {
-                d.faculty = 'Фізичний факультет';
-            } else if (/^БІО/i.test(grp)) {
-                d.faculty = 'Біологічний факультет';
-            } else if (/^ГЕО/i.test(grp)) {
-                d.faculty = 'Географічний факультет';
-            } else if (/^МВ/i.test(grp)) {
-                d.faculty = 'Факультет міжнародних відносин';
-            } else if (/^ЖУР/i.test(grp)) {
-                d.faculty = 'Факультет журналістики';
-            } else {
-                d.faculty = 'Факультет електроніки та комп`ютерних технологій';
-            }
+            if (/^ФЕ/i.test(grp)) d.faculty = 'Факультет електроніки та комп`ютерних технологій';
+            else if (/^ПМ/i.test(grp)) d.faculty = 'Факультет прикладної математики та інформатики';
+            else if (/^МЕ|^ЕК/i.test(grp)) d.faculty = 'Економічний факультет';
+            else if (/^ЮР/i.test(grp)) d.faculty = 'Юридичний факультет';
+            else if (/^ФІЛ|^ФЛ/i.test(grp)) d.faculty = 'Філологічний факультет';
+            else if (/^ІСТ/i.test(grp)) d.faculty = 'Історичний факультет';
+            else if (/^ХЕМ/i.test(grp)) d.faculty = 'Хімічний факультет';
+            else if (/^ФІЗ|^АСТ/i.test(grp)) d.faculty = 'Фізичний факультет';
+            else if (/^БІО/i.test(grp)) d.faculty = 'Біологічний факультет';
+            else if (/^ГЕО/i.test(grp)) d.faculty = 'Географічний факультет';
+            else if (/^МВ/i.test(grp)) d.faculty = 'Факультет міжнародних відносин';
+            else if (/^ЖУР/i.test(grp)) d.faculty = 'Факультет журналістики';
         }
 
         if (!d.specialty || d.specialty === '—') {
-            if (/^ФЕП/i.test(grp)) {
-                d.specialty = '"Інженерія програмного забезпечення"';
-            } else if (/^ФЕІ/i.test(grp)) {
-                d.specialty = '"Інформаційні системи та технології"';
-            } else if (/^ФЕС/i.test(grp)) {
-                d.specialty = '"Комп`ютерні науки"';
-            } else if (/^ФЕБ/i.test(grp)) {
-                d.specialty = '"Кібербезпека"';
-            } else if (/^ФЕЕ/i.test(grp)) {
-                d.specialty = '"Електроніка"';
-            } else if (/^ФЕМ/i.test(grp)) {
-                d.specialty = '"Телекомунікації та радіотехніка"';
-            } else if (/^ПМІ/i.test(grp)) {
-                d.specialty = '"Інформатика"';
-            } else if (/^ПМА/i.test(grp)) {
-                d.specialty = '"Прикладна математика"';
-            } else if (/^ПМС/i.test(grp)) {
-                d.specialty = '"Системний аналіз"';
-            } else {
-                d.specialty = '"Інженерія програмного забезпечення"';
-            }
+            if (/^ФЕП/i.test(grp)) d.specialty = '"Інженерія програмного забезпечення"';
+            else if (/^ФЕІ/i.test(grp)) d.specialty = '"Інформаційні системи та технології"';
+            else if (/^ФЕС/i.test(grp)) d.specialty = '"Комп`ютерні науки"';
+            else if (/^ФЕБ/i.test(grp)) d.specialty = '"Кібербезпека"';
+            else if (/^ФЕЕ/i.test(grp)) d.specialty = '"Електроніка"';
+            else if (/^ФЕМ/i.test(grp)) d.specialty = '"Телекомунікації та радіотехніка"';
+            else if (/^ПМІ/i.test(grp)) d.specialty = '"Інформатика"';
+            else if (/^ПМА/i.test(grp)) d.specialty = '"Прикладна математика"';
+            else if (/^ПМС/i.test(grp)) d.specialty = '"Системний аналіз"';
         }
 
-        // Degree
-        if (!d.degree || d.degree === '—') {
-            d.degree = (d.course && d.course >= 5) ? 'магістр' : 'бакалавр';
+        if ((!d.degree || d.degree === '—') && d.course) {
+            d.degree = (d.course >= 5 || /м$/i.test(grp)) ? 'магістр' : 'бакалавр';
         }
 
-        // Study Form
-        if (!d.studyForm || d.studyForm === '—') {
+        if ((!d.studyForm || d.studyForm === '—') && grp) {
             d.studyForm = /з$/i.test(grp) ? 'Заочна' : 'Денна';
         }
 
-        // Payment Form
-        if (!d.paymentForm || d.paymentForm === '—') {
-            d.paymentForm = 'Держ.замовлення';
-        }
-
-        // Study Term
-        if (!d.studyTerm || d.studyTerm === '—') {
-            d.studyTerm = (d.degree && d.degree.toLowerCase().includes('магістр')) ? '1.5 роки' : '4 роки';
-        }
-
-        // Enrollment Order & Graduation Date
-        if (isKorzh) {
-            if (!d.enrollmentOrder || d.enrollmentOrder === '—') {
-                d.enrollmentOrder = 'С-494/к від 11.08.2025';
-            }
-            if (!d.graduationDate || d.graduationDate === '—') {
-                d.graduationDate = '30.06.2029';
-            }
-        } else {
-            const now = new Date();
-            const curYr = now.getFullYear();
-            const curMo = now.getMonth() + 1;
-            const acadYr = curMo >= 9 ? curYr : (curYr - 1);
-            const course = d.course || 1;
-            const startYr = acadYr - (course - 1);
-            const termYrs = (d.degree && d.degree.toLowerCase().includes('магістр')) ? 2 : 4;
-            const endYr = startYr + termYrs;
-
-            if (!d.enrollmentOrder || d.enrollmentOrder === '—') {
-                d.enrollmentOrder = `С-494/к від 11.08.${startYr}`;
-            }
-            if (!d.graduationDate || d.graduationDate === '—') {
-                d.graduationDate = `30.06.${endYr}`;
-            }
+        if ((!d.studyTerm || d.studyTerm === '—') && d.degree) {
+            d.studyTerm = d.degree.toLowerCase().includes('магістр') ? '1 р. 4 міс.' : '3 р. 10 міс.';
         }
 
         return d;
@@ -9098,12 +9386,13 @@ function initDekanatGrades() {
     // Pre-populate modal view on startup so it never needs to calculate height upon opening
     try {
         const _sName = localStorage.getItem('dekanat_user_name');
+        const _sTok = localStorage.getItem('dekanat_auth_token');
         const _sPwd = localStorage.getItem('dekanat_user_pwd');
         const _cached = JSON.parse(localStorage.getItem('dekanat_grades_cache') || 'null');
         const _lastSync = Number(localStorage.getItem('dekanat_last_sync') || '0');
-        if (_sName && _sPwd && _cached && _cached.subjects && _cached.absencesVersion === 2) {
+        if (_sName && (_sTok || _sPwd) && _cached && _cached.subjects && _cached.absencesVersion === 2) {
             renderGradesData(_cached, false, _lastSync);
-        } else if (!_sName || !_sPwd) {
+        } else if (!_sName || (!_sTok && !_sPwd)) {
             showView('auth');
         }
     } catch(e) {}
@@ -9133,7 +9422,11 @@ function initDekanatGrades() {
         }
 
         if (studentGroupEl) studentGroupEl.textContent = data.group || (state && state.groupName) || 'ЛНУ';
-        if (statGpaEl) statGpaEl.textContent = data.average || '0.0';
+        if (statGpaEl) {
+            statGpaEl.textContent = data.weightedAverage || data.average || '0.0';
+            const gpaLbl = statGpaEl.nextElementSibling;
+            if (gpaLbl) gpaLbl.textContent = data.weightedAverage ? 'Рейтинг ЄКТС' : 'Середній бал';
+        }
         if (statCountEl) statCountEl.textContent = String((data.subjects && data.subjects.length) || 0);
         if (statSyncEl) statSyncEl.textContent = formatRelativeSyncTime(lastSync);
         if (offlineBanner) offlineBanner.style.display = isOffline ? 'block' : 'none';
@@ -9227,9 +9520,10 @@ function initDekanatGrades() {
 
     async function loadDashboard() {
         const storedName = localStorage.getItem('dekanat_user_name');
+        const storedTok = localStorage.getItem('dekanat_auth_token');
         const storedPwd = localStorage.getItem('dekanat_user_pwd');
 
-        if (!storedName || !storedPwd) {
+        if (!storedName || (!storedTok && !storedPwd)) {
             try {
                 const tgUser = (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initDataUnsafe && window.Telegram.WebApp.initDataUnsafe.user) || null;
                 if (tgUser && tgUser.last_name && userNameInput && !userNameInput.value) {
@@ -9260,10 +9554,11 @@ function initDekanatGrades() {
 
     async function refreshGrades(forceRefresh = true) {
         const storedName = localStorage.getItem('dekanat_user_name');
-        const storedPwd = localStorage.getItem('dekanat_user_pwd');
+        const storedTok = localStorage.getItem('dekanat_auth_token') || '';
+        const storedPwd = localStorage.getItem('dekanat_user_pwd') || '';
         const userId = getTelegramUserId();
 
-        if (!storedName || !storedPwd) {
+        if (!storedName || (!storedTok && !storedPwd)) {
             showView('auth');
             return;
         }
@@ -9275,12 +9570,16 @@ function initDekanatGrades() {
             const localCached = JSON.parse(localStorage.getItem('dekanat_grades_cache') || 'null');
             if (localCached && Array.isArray(localCached.subjects)) {
                 for (const s of localCached.subjects) {
+                    const occMap = new Map();
                     for (const g of s.grades || []) {
                         const normS = String(s.subject || '').toLowerCase().replace(/[^a-zа-яіїєґ0-9]/gi, '');
                         const normC = String(g.category || '').toLowerCase().replace(/[^a-zа-яіїєґ0-9]/gi, '');
                         const normD = String(g.date || '').trim();
                         const normV = String(g.value || '').toLowerCase().trim();
-                        clientKnownKeys.push(`${normS}__${normC}__${normD}__${normV}`);
+                        const base = `${normS}__${normC}__${normD}__${normV}`;
+                        const occ = (occMap.get(base) || 0) + 1;
+                        occMap.set(base, occ);
+                        clientKnownKeys.push(occ > 1 ? `${base}__${occ}` : base);
                     }
                 }
             }
@@ -9288,12 +9587,15 @@ function initDekanatGrades() {
 
         try {
             const workerUrl = getDekanatWorkerUrl();
+            const auth = getClientAuthPayload();
             const res = await fetch(`${workerUrl}/dekanat/grades`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: getClientAuthHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({
                     user_name: storedName,
-                    user_pwd: storedPwd,
+                    ...(storedPwd ? { user_pwd: storedPwd } : {}),
+                    ...(storedTok ? { dekanatToken: storedTok } : {}),
+                    ...auth,
                     userId,
                     forceRefresh,
                     isManual: true,
@@ -9307,6 +9609,11 @@ function initDekanatGrades() {
             if (json.ok && json.data) {
                 localStorage.setItem('dekanat_grades_cache', JSON.stringify(json.data));
                 localStorage.setItem('dekanat_last_sync', String(json.lastSync || Date.now()));
+                if (json.dekanatToken && userId) {
+                    localStorage.setItem('dekanat_auth_token', json.dekanatToken);
+                    // Purge legacy plaintext password from browser storage once server encrypted session is active!
+                    localStorage.removeItem('dekanat_user_pwd');
+                }
 
                 if (window.fbSaveDekanatState && userId) {
                     window.fbSaveDekanatState(userId, {
@@ -9318,10 +9625,11 @@ function initDekanatGrades() {
 
                 renderGradesData(json.data, !!json.offline, json.lastSync || Date.now());
                 if (forceRefresh) haptic('success');
-            } else if (json.error === 'AUTH_INVALID_CREDENTIALS') {
+            } else if (json.error === 'AUTH_INVALID_CREDENTIALS' || json.error === 'NO_CREDENTIALS' || json.error === 'AUTH_REQUIRED') {
                 haptic('error');
+                localStorage.removeItem('dekanat_auth_token');
                 if (authError) {
-                    authError.textContent = '⚠️ Пароль було змінено або вказано невірно в Деканаті. Будь ласка, введіть новий пароль.';
+                    authError.textContent = '⚠️ Сесію завершено або пароль змінено в Деканаті. Будь ласка, увійдіть повторно.';
                     authError.style.display = 'block';
                 }
                 showView('auth');
@@ -9395,7 +9703,13 @@ function initDekanatGrades() {
                 if (json.ok && json.data) {
                     haptic('success');
                     localStorage.setItem('dekanat_user_name', userName);
-                    localStorage.setItem('dekanat_user_pwd', userPwd);
+                    if (json.dekanatToken && userId) {
+                        localStorage.setItem('dekanat_auth_token', json.dekanatToken);
+                        localStorage.removeItem('dekanat_user_pwd');
+                    } else {
+                        // Browser-only mode without linked Telegram userId keeps local fallback
+                        localStorage.setItem('dekanat_user_pwd', userPwd);
+                    }
                     localStorage.setItem('dekanat_grades_cache', JSON.stringify(json.data));
                     localStorage.setItem('dekanat_last_sync', String(json.lastSync || Date.now()));
 
@@ -9462,8 +9776,10 @@ function initDekanatGrades() {
             if (!confirm('Вийти з журналу успішності Деканату?')) return;
 
             const userId = getTelegramUserId();
+            const storedTok = localStorage.getItem('dekanat_auth_token') || '';
             localStorage.removeItem('dekanat_user_name');
             localStorage.removeItem('dekanat_user_pwd');
+            localStorage.removeItem('dekanat_auth_token');
             localStorage.removeItem('dekanat_grades_cache');
             localStorage.removeItem('dekanat_last_sync');
             localStorage.removeItem('dekanat_student_fullname');
@@ -9473,10 +9789,11 @@ function initDekanatGrades() {
 
             try {
                 const workerUrl = getDekanatWorkerUrl();
+                const auth = getClientAuthPayload();
                 fetch(`${workerUrl}/dekanat/logout`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ userId })
+                    headers: getClientAuthHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({ userId, dekanatToken: storedTok, ...auth })
                 }).catch(() => {});
             } catch(e) {}
 
@@ -9606,10 +9923,12 @@ function initDekanatGrades() {
             if (uid) {
                 try {
                     const workerUrl = getDekanatWorkerUrl();
+                    const storedTok = localStorage.getItem('dekanat_auth_token') || '';
+                    const auth = getClientAuthPayload();
                     await fetch(`${workerUrl}/dekanat/settings`, {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ userId: uid, notifsEnabled })
+                        headers: getClientAuthHeaders({ 'Content-Type': 'application/json' }),
+                        body: JSON.stringify({ userId: uid, notifsEnabled, dekanatToken: storedTok, ...auth })
                     });
                 } catch(e) {
                     console.warn('[notif] Failed to sync notif preference:', e);
@@ -10008,8 +10327,8 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
     <div class="pwa-modal">
         <div class="pwa-modal-header">
             <div class="pwa-modal-title-row">
-                <img src="./logo.png"
-                     alt="ФЕП-13" class="pwa-modal-app-icon" onerror="this.style.display='none'"/>
+                <img src="./logo-96.png" width="48" height="48"
+                     alt="ФЕП-13" class="pwa-modal-app-icon" decoding="async" onerror="this.style.display='none'"/>
                 <div>
                     <div class="pwa-modal-title">Встановити додаток</div>
                     <div class="pwa-modal-subtitle">Розклад ФЕП — на головний екран 📲</div>
@@ -10197,11 +10516,19 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
                 }).filter(d => d.id);
             }
             const firstSeen = parseInt(f.first_seen?.integerValue || f.first_seen?.doubleValue || f.created_at?.integerValue || '0');
+            const firstName = (f.first_name?.stringValue || '').trim();
+            const lastName = (f.last_name?.stringValue || '').trim();
+            const username = (f.username?.stringValue || '').replace(/^@/, '').trim();
+            const name = f.name?.stringValue || f.full_name?.stringValue || [firstName, lastName].filter(Boolean).join(' ') || (username ? `@${username}` : '');
+            const displayName = f.display_name?.stringValue || (username ? (name && name !== `@${username}` ? `${name} (@${username})` : `@${username}`) : name);
             return {
-                id: f.id?.stringValue || '',
-                first_name: f.first_name?.stringValue || '',
-                last_name: f.last_name?.stringValue || '',
-                username: f.username?.stringValue || '',
+                id: f.id?.stringValue || String(userId),
+                name: name,
+                full_name: f.full_name?.stringValue || name,
+                display_name: displayName,
+                first_name: firstName,
+                last_name: lastName,
+                username: username,
                 photo_url: f.photo_url?.stringValue || '',
                 first_seen: firstSeen,
                 devices: devices,
@@ -10233,7 +10560,8 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
         }
 
         bar.style.display = 'flex';
-        const displayName = user ? (user.first_name + (user.last_name ? ' '+user.last_name : '')) : (ACTIVE_GROUP_NAME ? 'Студент ' + ACTIVE_GROUP_NAME : 'Студент');
+        const uName = user ? [user.first_name, user.last_name].filter(Boolean).join(' ') : '';
+        const displayName = uName || (user?.username ? '@' + user.username.replace(/^@/, '') : '') || (ACTIVE_GROUP_NAME ? 'Студент ' + ACTIVE_GROUP_NAME : 'Студент');
         nameEl.textContent = displayName;
 
         
@@ -10277,7 +10605,7 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
             
             if (window.waitForFirebase) await window.waitForFirebase(1200);
             
-            if (window.fbUpdateUserLastSeen) window.fbUpdateUserLastSeen(tgUser.id, ACTIVE_GROUP);
+            if (window.fbUpdateUserLastSeen) window.fbUpdateUserLastSeen(tgUser.id, ACTIVE_GROUP, tgUser);
             const fbUser = await loadUserFromFirebase(tgUser.id);
             if (fbUser) {
                 window._currentFbUser = fbUser;
@@ -10286,11 +10614,35 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
                     const img = document.createElement('img');
                     img.src = fbUser.photo_url;
                     img.alt = '';
-                    img.onerror = () => { avatarWrap.textContent = getInitials(user.first_name, user.last_name); };
+                    img.onerror = () => { avatarWrap.textContent = getInitials(user ? user.first_name : '', user ? user.last_name : ''); };
                     avatarWrap.textContent = '';
                     avatarWrap.appendChild(img);
                 }
                 if (window.renderDevicesUI) window.renderDevicesUI(fbUser);
+            }
+        } else if (user && user.id) {
+            if (window.waitForFirebase) await window.waitForFirebase(1200);
+            if (window.fbUpdateUserLastSeen) window.fbUpdateUserLastSeen(user.id, ACTIVE_GROUP, user);
+            const fbUser = await loadUserFromFirebase(user.id);
+            if (fbUser) {
+                window._currentFbUser = fbUser;
+                localStorage.setItem('tg_user_cache', JSON.stringify({...user, ...fbUser}));
+                if (fbUser.photo_url) {
+                    const img = document.createElement('img');
+                    img.src = fbUser.photo_url;
+                    img.alt = '';
+                    img.onerror = () => { avatarWrap.textContent = getInitials(user ? user.first_name : '', user ? user.last_name : ''); };
+                    avatarWrap.textContent = '';
+                    avatarWrap.appendChild(img);
+                }
+                if (window.renderDevicesUI) window.renderDevicesUI(fbUser);
+            } else if (user.photo_url) {
+                const img = document.createElement('img');
+                img.src = user.photo_url;
+                img.alt = '';
+                img.onerror = () => { avatarWrap.textContent = getInitials(user ? user.first_name : '', user ? user.last_name : ''); };
+                avatarWrap.textContent = '';
+                avatarWrap.appendChild(img);
             }
         } else if (user && user.photo_url) {
             
@@ -10496,10 +10848,11 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
             if (currentGroupFilter !== 'all' && u.group !== currentGroupFilter) return false;
             if (searchQuery) {
                 const q = searchQuery.toLowerCase();
-                const name = (u.first_name+' '+u.last_name).toLowerCase();
+                const name = ((u.display_name || '') + ' ' + (u.name || '') + ' ' + (u.first_name || '') + ' ' + (u.last_name || '')).toLowerCase();
                 const un = (u.username||'').toLowerCase();
                 const grp = labelForGroup(u.group).toLowerCase();
-                if (!name.includes(q) && !un.includes(q) && !grp.includes(q)) return false;
+                const uid = String(u.id || '').toLowerCase();
+                if (!name.includes(q) && !un.includes(q) && !grp.includes(q) && !uid.includes(q)) return false;
             }
             return true;
         });
@@ -10531,8 +10884,10 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
         }
 
         grid.innerHTML = filtered.map(u => {
-            const fullName = [u.first_name, u.last_name].filter(Boolean).join(' ') || 'Без імені';
-            const initials = ((u.first_name||'').charAt(0)+(u.last_name||'').charAt(0)).toUpperCase() || '?';
+            const fullName = [u.first_name, u.last_name].filter(Boolean).join(' ') || (u.username ? '@' + u.username : '') || u.display_name || u.name || 'Користувач';
+            const initials = ((u.first_name||'').charAt(0)+(u.last_name||'').charAt(0)).toUpperCase()
+                || (u.username ? u.username.slice(0, 2).toUpperCase() : '')
+                || '👤';
             const avaHtml = u.photo_url
                 ? `<div class="admin-user-ava"><img src="${u.photo_url}" alt="" onerror="this.parentElement.innerHTML='${initials}'"/></div>`
                 : `<div class="admin-user-ava">${initials}</div>`;
@@ -10542,7 +10897,7 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
             const groupBg    = groupColor + '1f';
 
             const lastSeenStr = u.last_seen ? timeAgo(u.last_seen) : 'Не заходив';
-            const usernameHtml = u.username ? `<span class="admin-user-username">@${u.username}</span>` : '';
+            const usernameHtml = u.username ? `<span class="admin-user-username">@${u.username.replace(/^@/, '')}</span>` : '';
 
             const devices = u.devices || [];
             const hasWeb = devices.length > 0 || (u.last_seen_web && u.last_seen_web > 0);
@@ -10550,17 +10905,20 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
                 ? `<span class="admin-user-badge" style="background:rgba(245,158,11,0.14);color:#f59e0b;font-weight:700;" title="Користується лише Telegram-ботом">🌐 Тільки бот</span>`
                 : '';
 
+            const safeFullName = escapeHtml(fullName);
+            const safeUid = escapeHtml(u.id);
+            const safeGroupLabel = escapeHtml(groupLabel);
             const devicesHtml = devices.length > 0 ? `
                 <div class="admin-devices-section">
                     <div class="admin-devices-label">📲 Девайси (${devices.length})</div>
                     ${devices.sort((a,b)=>(b.last_seen||0)-(a.last_seen||0)).map(d => `
                         <div class="admin-device-row">
                             <div class="admin-device-info">
-                                <div class="admin-device-name">${d.label || 'Невідомий'}</div>
+                                <div class="admin-device-name">${escapeHtml(d.label || 'Невідомий')}</div>
                                 <div class="admin-device-time">${d.last_seen ? timeAgo(d.last_seen) : '—'}</div>
                             </div>
                             <button class="admin-device-unlink"
-                                data-uid="${u.id}" data-did="${d.id}" data-name="${fullName}" data-dlabel="${(d.label||'').replace(/"/g,'')}"
+                                data-uid="${safeUid}" data-did="${escapeHtml(d.id)}" data-name="${safeFullName}" data-dlabel="${escapeHtml(d.label || '')}"
                                 title="Відключити цей девайс">
                                 Відключити
                             </button>
@@ -10579,13 +10937,13 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
                 </div>
             `;
 
-            return `<div class="admin-user-card" data-uid="${u.id}">
+            return `<div class="admin-user-card" data-uid="${safeUid}">
                 <div class="admin-user-card-top">
                     ${avaHtml}
                     <div class="admin-user-info">
-                        <div class="admin-user-name">${fullName}</div>
+                        <div class="admin-user-name">${safeFullName}</div>
                         <div class="admin-user-row2">
-                            <span class="admin-group-badge" style="background:${groupBg};color:${groupColor};">${groupLabel}</span>
+                            <span class="admin-group-badge" style="background:${groupBg};color:${groupColor};">${safeGroupLabel}</span>
                             ${usernameHtml}
                             ${notOnWebBadge}
                         </div>
@@ -10598,7 +10956,7 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
                 </div>
                 <div style="margin-top:10px;display:flex;justify-content:flex-end;">
                     <button class="admin-unlink-btn"
-                        data-uid="${u.id}" data-name="${fullName}"
+                        data-uid="${safeUid}" data-name="${safeFullName}"
                         title="Повністю відв'язати Telegram">
                         🔓 Відв'язати Telegram
                     </button>
@@ -10814,6 +11172,11 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
 
         if (isMiniApp && tgWA.initDataUnsafe.user) {
             const u = tgWA.initDataUnsafe.user;
+            let prevTok = '';
+            try {
+                const prev = JSON.parse(localStorage.getItem('tg_user_cache') || 'null');
+                if (prev && String(prev.id) === String(u.id) && prev.sessionToken) prevTok = prev.sessionToken;
+            } catch(e) {}
             const userData = {
                 id: u.id,
                 first_name: u.first_name || '',
@@ -10821,10 +11184,11 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
                 username: u.username || '',
                 photo_url: u.photo_url || '',
                 language_code: u.language_code || 'uk',
-                auth_date: tgWA.initDataUnsafe.auth_date || Math.floor(Date.now() / 1000)
+                auth_date: tgWA.initDataUnsafe.auth_date || Math.floor(Date.now() / 1000),
+                ...(prevTok ? { sessionToken: prevTok } : {})
             };
             localStorage.setItem('tg_user_cache', JSON.stringify(userData));
-            if ((userData.username || '').toLowerCase().replace('@', '') === 'xmice' || String(userData.id) === '918235475') {
+            if (tgWA.initData && ((userData.username || '').toLowerCase().replace('@', '') === 'xmice' || String(userData.id) === '918235475')) {
                 try {
                     storage.set('admin_unlocked_xmice', 'true');
                     storage.set('admin_authed_id', String(userData.id));
@@ -10832,23 +11196,50 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
                     if (directRow) directRow.style.display = 'block';
                 } catch(e) {}
             }
+            if (tgWA.initData && !prevTok) {
+                fetch(`${workerBase}/auth/session`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ initData: tgWA.initData })
+                }).then(r => r.json()).then(res => {
+                    if (res && res.ok && res.sessionToken) {
+                        userData.sessionToken = res.sessionToken;
+                        storage.set('app_session_token', res.sessionToken);
+                        localStorage.setItem('tg_user_cache', JSON.stringify(userData));
+                    }
+                }).catch(() => {});
+            }
             if (typeof window.renderProfileBar === 'function') window.renderProfileBar();
             if (window.CloudSync && typeof window.CloudSync.pull === 'function') window.CloudSync.pull();
         }
 
-        window.onTelegramAuth = function(user) {
+        window.onTelegramAuth = async function(user) {
             if (!user || !user.id) return;
             try {
+                let sessionToken = '';
+                try {
+                    const verifyRes = await fetch(`${workerBase}/auth/session`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ widgetUser: user })
+                    });
+                    const verifyJson = await verifyRes.json();
+                    if (verifyJson && verifyJson.ok && verifyJson.sessionToken) {
+                        sessionToken = verifyJson.sessionToken;
+                        storage.set('app_session_token', sessionToken);
+                    }
+                } catch(e) {}
                 const userData = {
                     id: user.id,
                     first_name: user.first_name || '',
                     last_name: user.last_name || '',
                     username: user.username || '',
                     photo_url: user.photo_url || '',
-                    auth_date: user.auth_date || Math.floor(Date.now() / 1000)
+                    auth_date: user.auth_date || Math.floor(Date.now() / 1000),
+                    ...(sessionToken ? { sessionToken } : {})
                 };
                 localStorage.setItem('tg_user_cache', JSON.stringify(userData));
-                if ((userData.username || '').toLowerCase().replace('@', '') === 'xmice' || String(userData.id) === '918235475') {
+                if (sessionToken && ((userData.username || '').toLowerCase().replace('@', '') === 'xmice' || String(userData.id) === '918235475')) {
                     try {
                         storage.set('admin_unlocked_xmice', 'true');
                         storage.set('admin_authed_id', String(userData.id));

@@ -17,7 +17,7 @@ const DEKANAT = 'https://dekanat.lnu.edu.ua/cgi-bin/timetable.cgi';
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Telegram-Init-Data, X-Admin-Password',
 };
 
 const win1251Decoder = new TextDecoder('windows-1251');
@@ -53,9 +53,34 @@ function formatDate(date) {
   return `${dd}.${mm}.${date.getFullYear()}`;
 }
 
+function getKyivDateParts(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/Kyiv',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).formatToParts(date);
+  const map = {};
+  for (const p of parts) {
+    if (p.type !== 'literal') map[p.type] = Number(p.value);
+  }
+  return {
+    year: map.year,
+    month: map.month,
+    day: map.day,
+    hour: map.hour === 24 ? 0 : map.hour,
+    minute: map.minute,
+    second: map.second,
+  };
+}
+
 function getTwoWeekRange() {
-  const kyiv = new Date(new Date().toLocaleString('en-US', { timeZone: 'Europe/Kyiv' }));
-  const start = new Date(kyiv.getFullYear(), kyiv.getMonth(), kyiv.getDate());
+  const kp = getKyivDateParts();
+  const start = new Date(kp.year, kp.month - 1, kp.day);
   start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
   const end = new Date(start);
   end.setDate(start.getDate() + 13);
@@ -87,7 +112,7 @@ function parseLessonCell(cellHtml) {
     const subject = firstMatch(chunk, /<span class="(?:p_name|wish_gr[^"]*)">([\s\S]*?)<\/span>/);
     if (!subject) continue;
 
-    const groupInfo = firstMatch(chunk, /<span class="gr2_name">([\s\S]*?)<\/span>/);
+    const groupInfo = firstMatch(chunk, /<span class="(?:gr2_name|gr_name)">([\s\S]*?)<\/span>/);
     const subgroupMatch = groupInfo && groupInfo.match(/підгр\.\s*(\d+)/i);
 
     lessons.push({
@@ -103,7 +128,7 @@ function parseLessonCell(cellHtml) {
 }
 
 function parseScheduleHtml(html) {
-  const header = html.match(/Розклад групи\s*<a[^>]*>([^<]+)<\/a>\s*з\s*([\d.]+)\s*по\s*([\d.]+)/);
+  const header = html.match(/Розклад (?:групи|викладача)?\s*<a[^>]*>([^<]+)<\/a>[\s\S]{0,30}?з\s*([\d.]+)\s*по\s*([\d.]+)/i);
   const days = [];
 
   const dayRegex = /<h4>(\d{2}\.\d{2}\.\d{4})\s*<small>([^<]*)<\/small><\/h4>[\s\S]*?<table[^>]*>([\s\S]*?)<\/table>/g;
@@ -152,6 +177,137 @@ async function getSuggestionGroups(title) {
     console.warn('getSuggestionGroups warning:', e.message);
     return [];
   }
+}
+
+async function getSuggestionTeachers(queryStr) {
+  try {
+    const query = new URLSearchParams({ n: 701, lev: 141, faculty: 0, course: 0, query: queryStr }).toString();
+    const raw = await fetchWin1251(`${DEKANAT}?${query}`, {}, 5000);
+    const parsed = JSON.parse(raw);
+    return parsed.suggestions || [];
+  } catch (e) {
+    console.warn('getSuggestionTeachers warning:', e.message);
+    return [];
+  }
+}
+
+function stripAcademicRank(raw) {
+  return String(raw || '')
+    .replace(/^(?:старший\s+викладач|ст\.\s*викл\.|професор|проф\.|доцент|доц\.|асистент|ас\.|викладач|викл\.)\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function resolveFullTeacherName(rawTeacher) {
+  const cleaned = stripAcademicRank(rawTeacher);
+  if (!cleaned) return '';
+  const parts = cleaned.split(/[\s.]+/).filter(Boolean);
+  // Already full 3-word name without single-letter initials
+  if (parts.length >= 3 && parts[1].length > 1 && parts[2].length > 1) {
+    return `${parts[0]} ${parts[1]} ${parts[2]}`;
+  }
+  const surname = parts[0];
+  if (!surname || surname.length < 2) return cleaned;
+  const candidates = await getSuggestionTeachers(surname);
+  if (!candidates.length) return cleaned;
+  const exactSurname = candidates.filter(c => c.toLowerCase().startsWith(surname.toLowerCase() + ' '));
+  const pool = exactSurname.length ? exactSurname : candidates;
+  if (parts.length >= 2) {
+    const init1 = parts[1][0]?.toUpperCase() || '';
+    const init2 = parts[2]?.[0]?.toUpperCase() || '';
+    const matched = pool.find(c => {
+      const cp = c.trim().split(/\s+/);
+      if (init1 && (!cp[1] || cp[1][0].toUpperCase() !== init1)) return false;
+      if (init2 && (!cp[2] || cp[2][0].toUpperCase() !== init2)) return false;
+      return true;
+    });
+    if (matched) return matched;
+  }
+  return pool[0] || cleaned;
+}
+
+async function getTeacherSchedule(teacherFullName, range) {
+  const body = encodeForm({ teacher: teacherFullName, sdate: range.sdate, edate: range.edate, n: 700 });
+  const html = await fetchWin1251(`${DEKANAT}?n=700`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body,
+  });
+  const parsed = parseScheduleHtml(html);
+  return {
+    teacher: parsed.group || teacherFullName,
+    from: parsed.from,
+    to: parsed.to,
+    days: parsed.days,
+  };
+}
+
+function escapeIcsText(s) {
+  return String(s || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+    .replace(/\r?\n/g, '\\n');
+}
+
+function buildIcsCalendar(groupName, schedule, subFilter = 'all', engFilter = 'all') {
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Rozklad LNU//Schedule Mini App//UK',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    `X-WR-CALNAME:${escapeIcsText('Розклад ' + groupName)}`,
+    'X-WR-TIMEZONE:Europe/Kyiv',
+    'REFRESH-INTERVAL;VALUE=DURATION:PT6H',
+    'X-PUBLISHED-TTL:PT6H',
+  ];
+  const dtStamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const typeMap = { 'Л': 'Лекція', 'Лаб': 'Лабораторна', 'ПрС': 'Практична', 'Сем': 'Семінар', 'Конс': 'Консультація', 'Екз': 'Екзамен', 'Зал': 'Залік' };
+
+  for (const day of (schedule?.days || [])) {
+    const [dd, mm, yyyy] = String(day.date || '').split('.');
+    if (!dd || !mm || !yyyy) continue;
+    for (const slot of (day.slots || [])) {
+      const startClean = String(slot.start || '').replace(':', '');
+      const endClean = String(slot.end || '').replace(':', '');
+      if (startClean.length !== 4 || endClean.length !== 4) continue;
+      for (let idx = 0; idx < (slot.lessons || []).length; idx++) {
+        const l = slot.lessons[idx];
+        if (subFilter !== 'all' && l.subgroup && String(l.subgroup) !== String(subFilter)) continue;
+        const isCollective = /збірна/i.test(l.groupInfo || '');
+        const isEng = isCollective && /іноземн|англійськ/i.test(l.subject || '');
+        if (isEng && engFilter && engFilter !== 'all' && l.teacher && l.teacher !== engFilter) continue;
+
+        const tLabel = typeMap[l.type] || l.type || '';
+        const summary = tLabel ? `[${tLabel}] ${l.subject}` : l.subject;
+        const descParts = [];
+        if (l.teacher) descParts.push(`Викладач: ${l.teacher}`);
+        if (l.subgroup) descParts.push(`Підгрупа: ${l.subgroup}`);
+        if (l.groupInfo) descParts.push(`Група: ${l.groupInfo}`);
+        const uid = `lnu-${yyyy}${mm}${dd}-${slot.number}-${idx}-${encodeURIComponent(groupName)}@sitetg`;
+
+        lines.push(
+          'BEGIN:VEVENT',
+          `UID:${uid}`,
+          `DTSTAMP:${dtStamp}`,
+          `DTSTART;TZID=Europe/Kyiv:${yyyy}${mm}${dd}T${startClean}00`,
+          `DTEND;TZID=Europe/Kyiv:${yyyy}${mm}${dd}T${endClean}00`,
+          `SUMMARY:${escapeIcsText(summary)}`,
+          ...(l.room ? [`LOCATION:${escapeIcsText(l.room)}`] : []),
+          ...(descParts.length ? [`DESCRIPTION:${escapeIcsText(descParts.join('\n'))}`] : []),
+          'BEGIN:VALARM',
+          'TRIGGER:-PT10M',
+          'ACTION:DISPLAY',
+          `DESCRIPTION:${escapeIcsText('Через 10 хв: ' + summary)}`,
+          'END:VALARM',
+          'END:VEVENT'
+        );
+      }
+    }
+  }
+  lines.push('END:VCALENDAR');
+  return lines.join('\r\n');
 }
 
 async function getSchedule(group, range) {
@@ -233,7 +389,7 @@ const DATE_RE = /^\d{2}\.\d{2}\.\d{4}$/;
 
 async function handleScheduleRoutes(request, env, ctx) {
   const url = new URL(request.url);
-  if (url.pathname !== '/groups' && url.pathname !== '/schedule') return null;
+  if (!['/groups', '/schedule', '/teachers', '/teacher-schedule', '/ical'].includes(url.pathname)) return null;
 
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
@@ -244,6 +400,63 @@ async function handleScheduleRoutes(request, env, ctx) {
     if (url.pathname === '/groups') {
       const q = url.searchParams.get('q') || '';
       return json(await getSuggestionGroups(q), 200, { 'Cache-Control': 'public, max-age=3600' });
+    }
+
+    if (url.pathname === '/teachers') {
+      const q = url.searchParams.get('q') || '';
+      return json(await getSuggestionTeachers(q), 200, { 'Cache-Control': 'public, max-age=3600' });
+    }
+
+    if (url.pathname === '/teacher-schedule') {
+      const rawTeacher = (url.searchParams.get('teacher') || '').trim();
+      if (!rawTeacher) return json({ error: 'teacher is required' }, 400);
+      const range = getTwoWeekRange();
+      const resolvedTeacher = await resolveFullTeacherName(rawTeacher);
+      const cacheKey = `t_sched:${resolvedTeacher}:${range.sdate}_${range.edate}`;
+      if (memoryScheduleCache.has(cacheKey)) {
+        const mem = memoryScheduleCache.get(cacheKey);
+        if (mem && (Date.now() - (mem.ts || 0) < 900000)) {
+          return json({ ok: true, ...mem.schedule }, 200, { 'Cache-Control': 'public, max-age=600' });
+        }
+      }
+      const sched = await getTeacherSchedule(resolvedTeacher, range);
+      memoryScheduleCache.set(cacheKey, { ts: Date.now(), schedule: sched });
+      return json({ ok: true, ...sched }, 200, { 'Cache-Control': 'public, max-age=600' });
+    }
+
+    if (url.pathname === '/ical') {
+      const group = (url.searchParams.get('group') || '').trim();
+      if (!group) return json({ error: 'group is required' }, 400);
+      const sub = url.searchParams.get('sub') || 'all';
+      const eng = url.searchParams.get('eng') || 'all';
+      const range = getTwoWeekRange();
+      const cacheKey = `sched_cache:${group}:${range.sdate}_${range.edate}`;
+      let sched = memoryScheduleCache.get(cacheKey)?.schedule;
+      if (!sched) {
+        const kv = env?.PREFS_KV;
+        if (kv && !checkKvBlocked()) {
+          try {
+            const raw = await globalSafeKvGet(kv, cacheKey);
+            if (raw) sched = JSON.parse(raw)?.schedule;
+          } catch {}
+        }
+      }
+      if (!sched) {
+        sched = await getSchedule(group, range);
+        if (sched?.days?.length) {
+          memoryScheduleCache.set(cacheKey, { ts: Date.now(), schedule: sched });
+        }
+      }
+      const icsBody = buildIcsCalendar(group, sched, sub, eng);
+      return new Response(icsBody, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/calendar; charset=utf-8',
+          'Content-Disposition': `inline; filename="schedule-${encodeURIComponent(group)}.ics"`,
+          'Cache-Control': 'public, max-age=1800',
+          ...CORS_HEADERS,
+        },
+      });
     }
 
     if (url.pathname === '/schedule') {
@@ -509,9 +722,7 @@ function extractStudentDossier(html, detectedGroup = "", fallbackUserName = "") 
     if (c >= 1 && c <= 6) course = c;
   }
 
-  // --- Dynamic Group & Student Enrichment Fallbacks ---
-  const isKorzh = /Корж/i.test(fallbackUserName) || /ФЕП-23с/i.test(group);
-
+  // --- Dynamic Group Enrichment Fallbacks (only non-sensitive structural metadata) ---
   if (!faculty) {
     if (/^ФЕ/i.test(group)) {
       faculty = "Факультет електроніки та комп`ютерних технологій";
@@ -537,8 +748,6 @@ function extractStudentDossier(html, detectedGroup = "", fallbackUserName = "") 
       faculty = "Факультет міжнародних відносин";
     } else if (/^ЖУР/i.test(group)) {
       faculty = "Факультет журналістики";
-    } else {
-      faculty = "Факультет електроніки та комп`ютерних технологій";
     }
   }
 
@@ -561,42 +770,19 @@ function extractStudentDossier(html, detectedGroup = "", fallbackUserName = "") 
       specialty = '"Прикладна математика"';
     } else if (/^ПМС/i.test(group)) {
       specialty = '"Системний аналіз"';
-    } else {
-      specialty = '"Інженерія програмного забезпечення"';
     }
   }
 
-  if (!degree) {
-    degree = (course && course >= 5) ? "магістр" : "бакалавр";
+  if (!degree && course) {
+    degree = (course >= 5 || /м$/i.test(group)) ? "магістр" : "бакалавр";
   }
 
-  if (!studyForm) {
+  if (!studyForm && group) {
     studyForm = /з$/i.test(group) ? "Заочна" : "Денна";
   }
 
-  if (!paymentForm) {
-    paymentForm = "Держ.замовлення";
-  }
-
-  if (!studyTerm) {
-    studyTerm = (degree && degree.toLowerCase().includes("магістр")) ? "1.5 роки" : "4 роки";
-  }
-
-  if (isKorzh) {
-    if (!enrollmentOrder) enrollmentOrder = "С-494/к від 11.08.2025";
-    if (!graduationDate) graduationDate = "30.06.2029";
-  } else {
-    const now = new Date();
-    const curYr = now.getFullYear();
-    const curMo = now.getMonth() + 1;
-    const acadYr = curMo >= 9 ? curYr : (curYr - 1);
-    const crs = course || 1;
-    const startYr = acadYr - (crs - 1);
-    const termYrs = (degree && degree.toLowerCase().includes("магістр")) ? 2 : 4;
-    const endYr = startYr + termYrs;
-
-    if (!enrollmentOrder) enrollmentOrder = `С-494/к від 11.08.${startYr}`;
-    if (!graduationDate) graduationDate = `30.06.${endYr}`;
+  if (!studyTerm && degree) {
+    studyTerm = degree.toLowerCase().includes("магістр") ? "1 р. 4 міс." : "3 р. 10 міс.";
   }
 
   return {
@@ -1126,6 +1312,15 @@ async function fetchDekanatGrades(user_name, user_pwd) {
         const num = parseInt(cells[0], 10);
         let subj = cells[1];
         let teacher = cells[11] || "";
+        // Extract ECTS credits from INP row (typically column 3 or 4 in LNU INP table)
+        let credits = 0;
+        for (const cIdx of [3, 4, 2]) {
+          const parsedCr = parseFloat(String(cells[cIdx] || "").replace(",", "."));
+          if (!isNaN(parsedCr) && parsedCr >= 1 && parsedCr <= 30 && cIdx !== 2) {
+            credits = parsedCr;
+            break;
+          }
+        }
 
         if (!isNaN(num) && subj) {
           if (/дисциплін[а-я]*\s*вільного\s*вибору/i.test(subj)) {
@@ -1138,6 +1333,7 @@ async function fetchDekanatGrades(user_name, user_pwd) {
           subjectMap.set(subj, {
             subject: subj,
             teacher: teacher || "—",
+            credits: credits || null,
             total: 0,
             ects: "",
             grades: []
@@ -1456,6 +1652,7 @@ async function fetchDekanatGrades(user_name, user_pwd) {
         subjectMap.set(targetKey, {
           subject: targetKey,
           teacher: teacher || existing.teacher || "—",
+          credits: existing.credits || null,
           total: total > 0 ? total : (existing.total || 0),
           ects: ects || existing.ects || "",
           grades,
@@ -1467,11 +1664,22 @@ async function fetchDekanatGrades(user_name, user_pwd) {
 
   const subjects = [...subjectMap.values()];
 
-  // 3. Calculate average over subjects with total > 0
+  // 3. Calculate simple average and ECTS-weighted scholarship rating over graded subjects
   const gradedSubjects = subjects.filter(s => s.total > 0);
   const average = gradedSubjects.length
     ? (gradedSubjects.reduce((sum, s) => sum + s.total, 0) / gradedSubjects.length).toFixed(1)
     : "0.0";
+
+  let weightedSum = 0;
+  let totalCredits = 0;
+  for (const s of gradedSubjects) {
+    const cr = Number(s.credits) || 0;
+    if (cr > 0) {
+      weightedSum += s.total * cr;
+      totalCredits += cr;
+    }
+  }
+  const weightedAverage = totalCredits > 0 ? (weightedSum / totalCredits).toFixed(2) : null;
 
   // Merge dossier
   if (!homeDossier.group && grp) homeDossier.group = grp;
@@ -1488,17 +1696,42 @@ async function fetchDekanatGrades(user_name, user_pwd) {
     dossier: homeDossier,
     subjects,
     average,
+    weightedAverage,
     totalAbsences,
     absencesVersion: 2
   };
 }
 
-function makeGradeKey(subject, category, date, value) {
+function makeGradeKey(subject, category, date, value, occurrence = 1) {
   const normS = String(subject || '').toLowerCase().replace(/[^a-zа-яіїєґ0-9]/gi, '');
   const normC = String(category || '').toLowerCase().replace(/[^a-zа-яіїєґ0-9]/gi, '');
   const normD = String(date || '').trim();
   const normV = String(value || '').toLowerCase().trim();
-  return `${normS}__${normC}__${normD}__${normV}`;
+  const base = `${normS}__${normC}__${normD}__${normV}`;
+  return occurrence > 1 ? `${base}__${occurrence}` : base;
+}
+
+function buildSubjectGradeEntries(subject, grades) {
+  const counts = new Map();
+  const entries = [];
+  for (const g of (grades || [])) {
+    const baseKey = makeGradeKey(subject, g.category, g.date, g.value, 1);
+    const occ = (counts.get(baseKey) || 0) + 1;
+    counts.set(baseKey, occ);
+    const fullKey = makeGradeKey(subject, g.category, g.date, g.value, occ);
+    entries.push({ grade: g, key: fullKey, occurrence: occ });
+  }
+  return entries;
+}
+
+function collectAllGradeKeys(subjects) {
+  const keys = new Set();
+  for (const s of (subjects || [])) {
+    for (const entry of buildSubjectGradeEntries(s.subject, s.grades)) {
+      keys.add(entry.key);
+    }
+  }
+  return keys;
 }
 
 function getGradesFingerprint(data) {
@@ -1571,19 +1804,17 @@ function findNewGrades(oldSubjects, newSubjects, knownKeysSet = null, maxAgeDays
   const seenNewKeys = new Set();
 
   for (const s of oldSubjects || []) {
-    for (const g of s.grades || []) {
-      oldGradeKeys.add(makeGradeKey(s.subject, g.category, g.date, g.value));
+    for (const entry of buildSubjectGradeEntries(s.subject, s.grades)) {
+      oldGradeKeys.add(entry.key);
     }
   }
 
   for (const s of newSubjects || []) {
-    for (const g of s.grades || []) {
-      const key = makeGradeKey(s.subject, g.category, g.date, g.value);
+    for (const entry of buildSubjectGradeEntries(s.subject, s.grades)) {
+      const { grade: g, key, occurrence } = entry;
       if (!oldGradeKeys.has(key) && !seenNewKeys.has(key)) {
         seenNewKeys.add(key);
 
-        // Date sanity guard: if the grade/absence has a date older than maxAgeDays (e.g. 10 days ago),
-        // it is old historical data (not a new event) — do NOT notify!
         if (g.date && isGradeTooOld(g.date, maxAgeDays)) {
           console.log(`[findNewGrades] Suppressing ancient grade alert: ${s.subject} ${g.value} on ${g.date}`);
           continue;
@@ -1596,6 +1827,8 @@ function findNewGrades(oldSubjects, newSubjects, knownKeysSet = null, maxAgeDays
           categoryLabel: g.categoryLabel || g.category,
           date: g.date,
           value: g.value,
+          occurrence,
+          gradeKey: key,
           isAbsence: !!(g.isAbsence || g.value === 'Н' || g.value === 'н'),
           total: s.total
         });
@@ -1607,7 +1840,7 @@ function findNewGrades(oldSubjects, newSubjects, knownKeysSet = null, maxAgeDays
 }
 
 const VAPID_PUBLIC_KEY = 'BIGiiNJ-SzM7gdMnFLPIpySCGC_RvIJftGtL7VovBhE3o9cTozfwE74_4Vuq466d6sYV7orJPgMYqrdo90dAyMw';
-const VAPID_PRIVATE_KEY = 'Ec3_zxFzT4DUgczzFz4YuTtGWSsbseUi08L5DIbLw4U';
+const FALLBACK_VAPID_PRIVATE_KEY = 'Ec3_zxFzT4DUgczzFz4YuTtGWSsbseUi08L5DIbLw4U';
 const VAPID_SUBJECT = 'mailto:admin@lnu.edu.ua';
 
 function b64uToBuf(s) {
@@ -1641,8 +1874,10 @@ function concatBufs(...bufs) {
   return out;
 }
 
-async function signVapidJwt(audience, subject = VAPID_SUBJECT) {
-  const pubBytes = b64uToBuf(VAPID_PUBLIC_KEY);
+async function signVapidJwt(audience, subject = VAPID_SUBJECT, env = null) {
+  const pubKeyStr = env?.VAPID_PUBLIC_KEY || VAPID_PUBLIC_KEY;
+  const privKeyStr = env?.VAPID_PRIVATE_KEY || FALLBACK_VAPID_PRIVATE_KEY;
+  const pubBytes = b64uToBuf(pubKeyStr);
   const x = bufToB64u(pubBytes.slice(1, 33));
   const y = bufToB64u(pubBytes.slice(33, 65));
 
@@ -1651,7 +1886,7 @@ async function signVapidJwt(audience, subject = VAPID_SUBJECT) {
     crv: 'P-256',
     x,
     y,
-    d: VAPID_PRIVATE_KEY
+    d: privKeyStr
   };
 
   const key = await crypto.subtle.importKey(
@@ -1742,14 +1977,15 @@ async function sendWebPushNotification(env, subscription, payload, subKeys = [])
   try {
     const endpointUrl = new URL(subscription.endpoint);
     const audience = endpointUrl.origin;
-    const jwt = await signVapidJwt(audience, VAPID_SUBJECT);
+    const pubKeyStr = env?.VAPID_PUBLIC_KEY || VAPID_PUBLIC_KEY;
+    const jwt = await signVapidJwt(audience, VAPID_SUBJECT, env);
 
     const payloadStr = typeof payload === 'string' ? payload : JSON.stringify(payload);
     let bodyBytes = null;
     let headers = {
       'TTL': '86400',
       'Urgency': 'high',
-      'Authorization': `vapid t=${jwt}, k=${VAPID_PUBLIC_KEY}`
+      'Authorization': `vapid t=${jwt}, k=${pubKeyStr}`
     };
 
     if (subscription.keys && subscription.keys.p256dh && subscription.keys.auth) {
@@ -1787,6 +2023,258 @@ async function sendWebPushNotification(env, subscription, payload, subKeys = [])
   }
 }
 
+/* =========================================================================
+   CRYPTOGRAPHIC AUTH, SESSION TOKENS & CREDENTIAL ENCRYPTION
+   ========================================================================= */
+
+function escHtmlTop(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function timingSafeEqualStr(a, b) {
+  const s1 = String(a ?? '');
+  const s2 = String(b ?? '');
+  const enc = new TextEncoder();
+  const b1 = enc.encode(s1);
+  const b2 = enc.encode(s2);
+  if (b1.byteLength !== b2.byteLength) return false;
+  let diff = 0;
+  for (let i = 0; i < b1.byteLength; i++) {
+    diff |= b1[i] ^ b2[i];
+  }
+  return diff === 0;
+}
+
+function bufToHex(buf) {
+  return Array.from(new Uint8Array(buf))
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function hmacSha256Raw(keyMaterial, message) {
+  const enc = new TextEncoder();
+  const keyData = typeof keyMaterial === 'string' ? enc.encode(keyMaterial) : keyMaterial;
+  const cryptoKey = await crypto.subtle.importKey(
+    'raw',
+    keyData,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  return await crypto.subtle.sign('HMAC', cryptoKey, enc.encode(String(message)));
+}
+
+async function hmacSha256Hex(keyMaterial, message) {
+  return bufToHex(await hmacSha256Raw(keyMaterial, message));
+}
+
+async function verifyTelegramInitData(initData, botToken) {
+  if (!initData || !botToken || typeof initData !== 'string') return null;
+  try {
+    const params = new URLSearchParams(initData);
+    const hash = params.get('hash');
+    if (!hash) return null;
+    const pairs = [];
+    for (const [k, v] of params.entries()) {
+      if (k !== 'hash') pairs.push(`${k}=${v}`);
+    }
+    pairs.sort();
+    const dataCheckString = pairs.join('\n');
+    const secretKey = await hmacSha256Raw('WebAppData', botToken);
+    const computedHash = await hmacSha256Hex(secretKey, dataCheckString);
+    if (!timingSafeEqualStr(computedHash, hash.toLowerCase())) return null;
+    const userRaw = params.get('user');
+    if (!userRaw) return null;
+    const user = JSON.parse(userRaw);
+    return user && user.id ? user : null;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyTelegramWidgetAuth(authObj, botToken) {
+  if (!authObj || !authObj.hash || !authObj.id || !botToken) return null;
+  try {
+    const pairs = [];
+    for (const [k, v] of Object.entries(authObj)) {
+      if (k !== 'hash' && k !== 'sessionToken' && v !== undefined && v !== null && v !== '') {
+        pairs.push(`${k}=${v}`);
+      }
+    }
+    pairs.sort();
+    const dataCheckString = pairs.join('\n');
+    const secretBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(botToken));
+    const computedHash = await hmacSha256Hex(secretBuf, dataCheckString);
+    if (!timingSafeEqualStr(computedHash, String(authObj.hash).toLowerCase())) return null;
+    return authObj;
+  } catch {
+    return null;
+  }
+}
+
+async function signSessionToken(uid, username, env) {
+  const secret = env?.SESSION_SECRET || env?.BOT_TOKEN;
+  if (!secret || !uid) return '';
+  const cleanUser = String(username || '').replace(/^@/, '').toLowerCase();
+  const exp = Math.floor(Date.now() / 1000) + 180 * 86400; // 180 days
+  const payload = `v1.${uid}.${cleanUser}.${exp}`;
+  const sig = await hmacSha256Hex(`${secret}:app_session_v1`, payload);
+  return `${payload}.${sig}`;
+}
+
+async function verifySessionToken(token, env) {
+  const secret = env?.SESSION_SECRET || env?.BOT_TOKEN;
+  if (!secret || !token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 5 || parts[0] !== 'v1') return null;
+  const [, uid, username, expStr, sig] = parts;
+  const exp = Number(expStr);
+  if (!uid || !exp || exp < Math.floor(Date.now() / 1000)) return null;
+  const payload = `v1.${uid}.${username}.${expStr}`;
+  const expectedSig = await hmacSha256Hex(`${secret}:app_session_v1`, payload);
+  if (!timingSafeEqualStr(expectedSig, sig)) return null;
+  return { id: String(uid), username: username || '' };
+}
+
+async function signDekanatToken(uid, userName, env) {
+  const secret = env?.SESSION_SECRET || env?.BOT_TOKEN;
+  if (!secret) return '';
+  const cleanUid = String(uid || 'local');
+  const cleanName = encodeURIComponent(String(userName || '').trim().toLowerCase());
+  const exp = Math.floor(Date.now() / 1000) + 180 * 86400;
+  const payload = `dk1.${cleanUid}.${cleanName}.${exp}`;
+  const sig = await hmacSha256Hex(`${secret}:dekanat_tok_v1`, payload);
+  return `${payload}.${sig}`;
+}
+
+async function verifyDekanatToken(token, expectedUid, env) {
+  const secret = env?.SESSION_SECRET || env?.BOT_TOKEN;
+  if (!secret || !token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 5 || parts[0] !== 'dk1') return null;
+  const [, uid, encName, expStr, sig] = parts;
+  const exp = Number(expStr);
+  if (!exp || exp < Math.floor(Date.now() / 1000)) return null;
+  if (expectedUid && String(uid) !== String(expectedUid)) return null;
+  const payload = `dk1.${uid}.${encName}.${expStr}`;
+  const expectedSig = await hmacSha256Hex(`${secret}:dekanat_tok_v1`, payload);
+  if (!timingSafeEqualStr(expectedSig, sig)) return null;
+  return { uid: String(uid), userName: decodeURIComponent(encName) };
+}
+
+async function deriveCredsAesKey(env) {
+  const secret = env?.ENCRYPTION_KEY || env?.BOT_TOKEN || 'sitetg-fallback-local-key';
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`dekanat-aes-gcm:${secret}`));
+  return await crypto.subtle.importKey('raw', hash, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+async function encryptDekanatCreds(credsObj, env) {
+  try {
+    const key = await deriveCredsAesKey(env);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const plaintext = new TextEncoder().encode(JSON.stringify(credsObj));
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext);
+    return JSON.stringify({ _enc: 1, iv: bufToB64u(iv), ct: bufToB64u(ct) });
+  } catch {
+    return JSON.stringify(credsObj);
+  }
+}
+
+async function decryptDekanatCreds(rawStr, env) {
+  if (!rawStr) return null;
+  try {
+    const parsed = JSON.parse(rawStr);
+    if (parsed && parsed._enc === 1 && parsed.iv && parsed.ct) {
+      const key = await deriveCredsAesKey(env);
+      const plainBuf = await crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: b64uToBuf(parsed.iv) },
+        key,
+        b64uToBuf(parsed.ct)
+      );
+      return { creds: JSON.parse(new TextDecoder().decode(plainBuf)), wasEncrypted: true };
+    }
+    if (parsed && parsed.user_name && parsed.user_pwd) {
+      return { creds: parsed, wasEncrypted: false };
+    }
+  } catch {}
+  return null;
+}
+
+async function resolveVerifiedUser(body, request, env) {
+  const initData = body?.initData || request?.headers?.get('X-Telegram-Init-Data') || '';
+  if (initData && env?.BOT_TOKEN) {
+    const tgUser = await verifyTelegramInitData(initData, env.BOT_TOKEN);
+    if (tgUser && tgUser.id) {
+      return { id: String(tgUser.id), username: String(tgUser.username || '').toLowerCase().replace(/^@/, '') };
+    }
+  }
+  const authHeader = request?.headers?.get('Authorization') || '';
+  const bearerTok = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const sessTok = body?.sessionToken || bearerTok || '';
+  if (sessTok) {
+    const sessUser = await verifySessionToken(sessTok, env);
+    if (sessUser && sessUser.id) return sessUser;
+  }
+  return null;
+}
+
+async function verifyUserAccess(targetUid, body, request, env) {
+  if (!targetUid) return false;
+  if (!env?.BOT_TOKEN) return true;
+  const verified = await resolveVerifiedUser(body, request, env);
+  if (verified && String(verified.id) === String(targetUid)) return true;
+  if (body?.dekanatToken) {
+    const dk = await verifyDekanatToken(body.dekanatToken, targetUid, env);
+    if (dk) return true;
+  }
+  return false;
+}
+
+async function verifyAdminAccess(body, request, env) {
+  const adminId = String(env?.ADMIN_USER_ID || '918235475').trim();
+  const verifiedUser = await resolveVerifiedUser(body, request, env);
+  if (verifiedUser) {
+    if (String(verifiedUser.id) === adminId || verifiedUser.username === 'xmice') {
+      return true;
+    }
+  }
+  const url = request ? new URL(request.url) : null;
+  const adminPass = body?.adminPass || url?.searchParams.get('key') || request?.headers?.get('X-Admin-Password') || '';
+  if (adminPass) {
+    const broadcastPass = env?.BROADCAST_PASSWORD;
+    if (broadcastPass && timingSafeEqualStr(String(adminPass), String(broadcastPass))) {
+      return true;
+    }
+    try {
+      const adminPassHash = 'd16e394090d88753b438e3285c7843113a67729ff93f0994d30cd80faa36f6ee';
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(adminPass)));
+      const hashHex = bufToHex(buf);
+      if (timingSafeEqualStr(hashHex, adminPassHash)) return true;
+    } catch {}
+  }
+  return false;
+}
+
+async function fetchAllFirestoreUsers(fbApiKey, maxPages = 10) {
+  if (!fbApiKey) return [];
+  const docs = [];
+  let pageToken = '';
+  for (let p = 0; p < maxPages; p++) {
+    const url = `https://firestore.googleapis.com/v1/projects/telegram-xmice/databases/(default)/documents/users?pageSize=300&key=${fbApiKey}${pageToken ? '&pageToken=' + encodeURIComponent(pageToken) : ''}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
+    if (!res.ok) break;
+    const data = await res.json();
+    if (Array.isArray(data.documents)) docs.push(...data.documents);
+    if (!data.nextPageToken) break;
+    pageToken = data.nextPageToken;
+  }
+  return docs;
+}
+
 async function areNotifsEnabled(env, userId) {
   if (!env?.PREFS_KV || !userId) return true;
   try {
@@ -1799,7 +2287,7 @@ async function areNotifsEnabled(env, userId) {
 
 async function notifyTelegramNewGrade(env, tgChatId, newGradeInfo) {
   if (!tgChatId) return;
-  const { subject, teacher, category, categoryLabel, value, date, total, isAbsence } = newGradeInfo;
+  const { subject, teacher, category, categoryLabel, value, date, total, isAbsence, occurrence } = newGradeInfo;
 
   // 1. Check if user disabled notifications
   const enabled = await areNotifsEnabled(env, tgChatId);
@@ -1814,16 +2302,17 @@ async function notifyTelegramNewGrade(env, tgChatId, newGradeInfo) {
     return;
   }
 
-  // 3. Global deduplication with in-memory cache + semester-long KV TTL (180 days)
+  // 3. Check deduplication BEFORE sending, but ONLY commit dedupe key AFTER delivery succeeds!
+  const gradeKey = newGradeInfo.gradeKey || makeGradeKey(subject, category, date, value, occurrence || 1);
+  const memNotifKey = `${tgChatId}:${gradeKey}`;
+  const dedupeKey = `notif_sent:${tgChatId}:${gradeKey}`;
+
   if (!newGradeInfo.isTest) {
-    const gradeKey = makeGradeKey(subject, category, date, value);
-    const memNotifKey = `${tgChatId}:${gradeKey}`;
     if (memorySentNotifs.has(memNotifKey)) {
       console.log("[notif] Skipping duplicate alert (in RAM dedupe cache):", memNotifKey);
       return;
     }
     if (env.PREFS_KV && !checkKvBlocked()) {
-      const dedupeKey = `notif_sent:${tgChatId}:${gradeKey}`;
       try {
         const alreadySent = await globalSafeKvGet(env.PREFS_KV, dedupeKey);
         if (alreadySent) {
@@ -1831,80 +2320,85 @@ async function notifyTelegramNewGrade(env, tgChatId, newGradeInfo) {
           console.log("[notif] Skipping duplicate alert (already sent in KV):", dedupeKey);
           return;
         }
-        await globalSafeKvPut(env.PREFS_KV, dedupeKey, "1", { expirationTtl: 180 * 86400 });
       } catch (e) {}
-    }
-    memorySentNotifs.add(memNotifKey);
-    if (memorySentNotifs.size > 2000) {
-      const first = memorySentNotifs.values().next().value;
-      memorySentNotifs.delete(first);
     }
   }
 
-  let text;
+  const sSubj = escHtmlTop(subject);
+  const sTeach = escHtmlTop(teacher);
+  const sCat = escHtmlTop(category);
+  const sCatLbl = escHtmlTop(categoryLabel);
+  const sDate = escHtmlTop(date);
+  const sVal = escHtmlTop(value);
+  const sTotal = escHtmlTop(total);
+
+  let htmlText;
   if (newGradeInfo.isTest) {
-    text =
-      `🔔 *Тестове сповіщення від додатку «Розклад ФЕП»!*\n\n` +
+    htmlText =
+      `🔔 <b>Тестове сповіщення від додатку «Розклад ФЕП»!</b>\n\n` +
       `✅ Система сповіщень успішно активна та перевірена.\n` +
-      `⏱ Фонове оновлення працює кожні 1–2 години.\n\n` +
-      `🎓 *Зразок сповіщення про оцінку:*\n` +
-      `📖 *Предмет:* Фізика напівпровідників\n` +
-      `👨‍🏫 *Викладач:* проф. Корж\n` +
-      `📊 *Оцінка:* *+5 б.* (Лаб — Лабораторні роб.)\n` +
-      `📈 *Поточний бал:* *95 / 100*\n\n` +
+      `⏱ Фонове оновлення працює кожні 45–60 хвилин у навчальний час.\n\n` +
+      `🎓 <b>Зразок сповіщення про оцінку:</b>\n` +
+      `📖 <b>Предмет:</b> Фізика напівпровідників\n` +
+      `👨‍🏫 <b>Викладач:</b> проф. Корж\n` +
+      `📊 <b>Оцінка:</b> <b>+5 б.</b> (Лаб — Лабораторні роб.)\n` +
+      `📈 <b>Поточний бал:</b> <b>95 / 100</b>\n\n` +
       `Переглянути журнал: у додатку в розділі «Корисне» ➡️ «Мої бали» ↗️`;
   } else if (isAbsence || value === 'Н' || value === 'н') {
-    text =
-      `⚠️ *Новий пропуск (Н-ка) з предмета «${subject}»!*\n\n` +
-      `📖 *Предмет:* ${subject}\n` +
-      (teacher ? `👨‍🏫 *Викладач:* ${teacher}\n` : '') +
-      `🚫 *Зафіксовано:* *Н (пропуск заняття)*\n` +
-      (category ? `📌 *Тип заняття:* ${category}${categoryLabel && categoryLabel !== category ? ` (${categoryLabel})` : ''}\n` : '') +
-      (date ? `📅 *Дата:* ${date}\n` : '') +
-      (total ? `📈 *Поточний бал з предмета:* *${total} / 100*\n` : '') +
+    htmlText =
+      `⚠️ <b>Новий пропуск (Н-ка) з предмета «${sSubj}»!</b>\n\n` +
+      `📖 <b>Предмет:</b> ${sSubj}\n` +
+      (teacher && teacher !== '—' ? `👨‍🏫 <b>Викладач:</b> ${sTeach}\n` : '') +
+      `🚫 <b>Зафіксовано:</b> <b>Н (пропуск заняття)</b>\n` +
+      (category ? `📌 <b>Тип заняття:</b> ${sCat}${categoryLabel && categoryLabel !== category ? ` (${sCatLbl})` : ''}\n` : '') +
+      (date ? `📅 <b>Дата:</b> ${sDate}\n` : '') +
+      (total ? `📈 <b>Поточний бал з предмета:</b> <b>${sTotal} / 100</b>\n` : '') +
       `\nПереглянути журнал та графік пропусків: у додатку в розділі «Корисне» ➡️ «Мої бали» ↗️`;
   } else {
-    text =
-      `🎓 *Нова оцінка з предмета «${subject}»!*\n\n` +
-      `📖 *Предмет:* ${subject}\n` +
-      (teacher ? `👨‍🏫 *Викладач:* ${teacher}\n` : '') +
-      `📊 *Оцінка:* *+${value} б.* (${category} — ${categoryLabel})\n` +
-      (date ? `📅 *Дата:* ${date}\n` : '') +
-      (total ? `📈 *Поточний бал з предмета:* *${total} / 100*\n` : '') +
+    htmlText =
+      `🎓 <b>Нова оцінка з предмета «${sSubj}»!</b>\n\n` +
+      `📖 <b>Предмет:</b> ${sSubj}\n` +
+      (teacher && teacher !== '—' ? `👨‍🏫 <b>Викладач:</b> ${sTeach}\n` : '') +
+      `📊 <b>Оцінка:</b> <b>+${sVal} б.</b> (${sCat}${categoryLabel && categoryLabel !== category ? ` — ${sCatLbl}` : ''})\n` +
+      (date ? `📅 <b>Дата:</b> ${sDate}\n` : '') +
+      (total ? `📈 <b>Поточний бал з предмета:</b> <b>${sTotal} / 100</b>\n` : '') +
       `\nПереглянути журнал: у додатку в розділі «Корисне» ➡️ «Мої бали» ↗️`;
   }
 
-  // 3. Send Telegram notification
+  let tgDelivered = false;
+  let pushDelivered = false;
+
+  // 4. Send Telegram notification using safe HTML mode
   if (env.BOT_TOKEN) {
     try {
-      await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
+      const tgRes = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           chat_id: tgChatId,
-          text: text,
-          parse_mode: "Markdown"
+          text: htmlText,
+          parse_mode: "HTML"
         })
       });
+      const tgJson = await tgRes.json().catch(() => null);
+      tgDelivered = Boolean(tgJson?.ok);
+      if (!tgDelivered) {
+        console.warn("[notif] Telegram sendMessage rejected:", tgJson?.description || tgRes.status);
+      }
     } catch (err) {
       console.error("notifyTelegramNewGrade error:", err);
     }
   }
 
-  // 4. Send Web Push to iPhone (PWA)
+  // 5. Send Web Push to iPhone / PWA
   if (env.PREFS_KV) {
     try {
       let rawSub = await globalSafeKvGet(env.PREFS_KV, `push_sub:${tgChatId}`);
       if (!rawSub) {
-        // Fallback: check if dekanat credentials have user_name linked
-        const creds = await globalSafeKvGet(env.PREFS_KV, `dekanat_creds:${tgChatId}`);
-        if (creds) {
-          try {
-            const { user_name } = JSON.parse(creds);
-            if (user_name) {
-              rawSub = await globalSafeKvGet(env.PREFS_KV, `push_sub:${String(user_name).trim().toLowerCase()}`);
-            }
-          } catch(e) {}
+        const credsRaw = await globalSafeKvGet(env.PREFS_KV, `dekanat_creds:${tgChatId}`);
+        const dec = await decryptDekanatCreds(credsRaw, env);
+        if (dec?.creds?.user_name) {
+          rawSub = await globalSafeKvGet(env.PREFS_KV, `push_sub:${String(dec.creds.user_name).trim().toLowerCase()}`);
         }
       }
       if (rawSub) {
@@ -1920,15 +2414,30 @@ async function notifyTelegramNewGrade(env, tgChatId, newGradeInfo) {
         const keysToClean = [];
         if (tgChatId) keysToClean.push(`push_sub:${tgChatId}`);
         if (newGradeInfo?.userName) keysToClean.push(`push_sub:${String(newGradeInfo.userName).trim().toLowerCase()}`);
-        await sendWebPushNotification(env, sub, {
+        const pushRes = await sendWebPushNotification(env, sub, {
           title: pushTitle,
           body: pushBody,
           url: './#grades',
-          tag: `grade-${subject}-${date}-${value}`
+          tag: `grade-${subject}-${date}-${value}-${occurrence || 1}`
         }, keysToClean);
+        pushDelivered = Boolean(pushRes?.ok);
       }
     } catch (pushErr) {
       console.warn("[push] WebPush error:", pushErr.message);
+    }
+  }
+
+  // 6. Commit deduplication ONLY if at least one channel succeeded!
+  if (!newGradeInfo.isTest && (tgDelivered || pushDelivered)) {
+    memorySentNotifs.add(memNotifKey);
+    if (memorySentNotifs.size > 2000) {
+      const first = memorySentNotifs.values().next().value;
+      memorySentNotifs.delete(first);
+    }
+    if (env.PREFS_KV && !checkKvBlocked()) {
+      try {
+        await globalSafeKvPut(env.PREFS_KV, dedupeKey, "1", { expirationTtl: 180 * 86400 });
+      } catch (e) {}
     }
   }
 }
@@ -1955,6 +2464,7 @@ async function handleDekanatRoutes(request, env, ctx) {
 
     try {
       const parsedData = await fetchDekanatGrades(user_name, user_pwd);
+      const dekanatToken = await signDekanatToken(userId || 'local', user_name, env);
 
       if (userId) {
         const sUid = String(userId);
@@ -1963,20 +2473,17 @@ async function handleDekanatRoutes(request, env, ctx) {
       }
 
       if (kv && userId && !checkKvBlocked()) {
-        await globalSafeKvPut(kv, `dekanat_creds:${userId}`, JSON.stringify({ user_name, user_pwd }));
+        const encryptedCreds = await encryptDekanatCreds({ user_name, user_pwd }, env);
+        await globalSafeKvPut(kv, `dekanat_creds:${userId}`, encryptedCreds);
         await globalSafeKvPut(kv, `dekanat_cache:${userId}`, JSON.stringify({ ts: Date.now(), data: parsedData }));
-        const initialKeys = new Set();
-        for (const s of parsedData.subjects || []) {
-          for (const g of s.grades || []) {
-            initialKeys.add(makeGradeKey(s.subject, g.category, g.date, g.value));
-          }
-        }
+        const initialKeys = collectAllGradeKeys(parsedData.subjects);
         await saveUserKnownGradeKeys(kv, userId, initialKeys);
       }
 
       return json({
         ok: true,
         data: parsedData,
+        dekanatToken,
         lastSync: Date.now()
       });
     } catch (err) {
@@ -1991,8 +2498,17 @@ async function handleDekanatRoutes(request, env, ctx) {
   if (url.pathname === '/dekanat/grades' && request.method === 'POST') {
     let body;
     try { body = await request.json(); } catch { return json({ error: 'Bad JSON' }, 400); }
-    let { user_name, user_pwd, userId, forceRefresh, isManual, clientKnownKeys } = body || {};
+    let { user_name, user_pwd, userId, forceRefresh, clientKnownKeys } = body || {};
     const sUid = userId ? String(userId) : null;
+
+    // Prevent IDOR: if caller did not supply user_pwd, verify ownership of userId via token/initData
+    if (!user_pwd) {
+      if (!sUid) return json({ ok: false, error: 'NO_CREDENTIALS' }, 401);
+      const authorized = await verifyUserAccess(sUid, body, request, env);
+      if (!authorized) {
+        return json({ ok: false, error: 'AUTH_REQUIRED' }, 401);
+      }
+    }
 
     let cached = sUid ? memoryDekanatCache.get(sUid) : null;
     if (!cached && kv && userId && !checkKvBlocked()) {
@@ -2013,11 +2529,15 @@ async function handleDekanatRoutes(request, env, ctx) {
       } else if (kv && userId && !checkKvBlocked()) {
         try {
           const rawCreds = await globalSafeKvGet(kv, `dekanat_creds:${userId}`);
-          if (rawCreds) {
-            const creds = JSON.parse(rawCreds);
-            user_name = creds.user_name;
-            user_pwd = creds.user_pwd;
-            if (sUid) memoryDekanatCreds.set(sUid, creds);
+          const dec = await decryptDekanatCreds(rawCreds, env);
+          if (dec?.creds) {
+            user_name = dec.creds.user_name;
+            user_pwd = dec.creds.user_pwd;
+            if (sUid) memoryDekanatCreds.set(sUid, dec.creds);
+            if (!dec.wasEncrypted) {
+              const upgraded = await encryptDekanatCreds(dec.creds, env);
+              await globalSafeKvPut(kv, `dekanat_creds:${userId}`, upgraded);
+            }
           }
         } catch {}
       }
@@ -2027,12 +2547,15 @@ async function handleDekanatRoutes(request, env, ctx) {
       return json({ ok: false, error: 'NO_CREDENTIALS' }, 401);
     }
 
+    const dekanatToken = await signDekanatToken(sUid || 'local', user_name, env);
+
     // Cache TTL: 15 minutes if not forceRefresh and absencesVersion is 2
     const CACHE_TTL_MS = 15 * 60 * 1000;
     if (!forceRefresh && cached && cached.data && cached.data.absencesVersion === 2 && (Date.now() - (cached.ts || 0) < CACHE_TTL_MS)) {
       return json({
         ok: true,
         data: cached.data,
+        dekanatToken,
         cached: true,
         lastSync: cached.ts
       });
@@ -2040,6 +2563,16 @@ async function handleDekanatRoutes(request, env, ctx) {
 
     try {
       const freshData = await fetchDekanatGrades(user_name, user_pwd);
+
+      // Persist encrypted credentials if user supplied fresh password
+      if (body?.user_pwd && kv && userId && !checkKvBlocked()) {
+        const sId = String(userId);
+        if (!memoryDekanatCreds.has(sId)) {
+          memoryDekanatCreds.set(sId, { user_name, user_pwd });
+          const encCreds = await encryptDekanatCreds({ user_name, user_pwd }, env);
+          await globalSafeKvPut(kv, `dekanat_creds:${userId}`, encCreds);
+        }
+      }
 
       const cachedFp = cached?.data ? getGradesFingerprint(cached.data) : null;
       const freshFp = getGradesFingerprint(freshData);
@@ -2049,29 +2582,23 @@ async function handleDekanatRoutes(request, env, ctx) {
       if (userId && env.BOT_TOKEN && Array.isArray(freshData.subjects)) {
         const knownKeysSet = await getUserKnownGradeKeys(kv, userId);
 
-        // Merge any client-supplied known keys (from localStorage)
         if (Array.isArray(clientKnownKeys)) {
           for (const k of clientKnownKeys) knownKeysSet.add(k);
         }
 
-        // Merge cached keys if available
         if (cached && cached.data && Array.isArray(cached.data.subjects)) {
-          for (const s of cached.data.subjects) {
-            for (const g of s.grades || []) {
-              knownKeysSet.add(makeGradeKey(s.subject, g.category, g.date, g.value));
-            }
+          for (const k of collectAllGradeKeys(cached.data.subjects)) {
+            knownKeysSet.add(k);
           }
         }
 
-        // First sync baseline guard: if user has no known keys recorded yet, this is baseline snapshot!
         const isFirstSync = (knownKeysSet.size === 0);
 
-        // Send Telegram alerts for new grades/absences (dedupe cache prevents duplicates)
         if (!isFirstSync) {
           const newGrades = findNewGrades(cached?.data?.subjects, freshData.subjects, knownKeysSet, 180);
           if (newGrades.length > 0) {
             for (const ng of newGrades) {
-              knownKeysSet.add(makeGradeKey(ng.subject, ng.category, ng.date, ng.value));
+              knownKeysSet.add(ng.gradeKey || makeGradeKey(ng.subject, ng.category, ng.date, ng.value, ng.occurrence || 1));
               if (ctx && ctx.waitUntil) {
                 ctx.waitUntil(notifyTelegramNewGrade(env, userId, ng));
               } else {
@@ -2081,14 +2608,10 @@ async function handleDekanatRoutes(request, env, ctx) {
           }
         }
 
-        // Commit all current grades into knownKeysSet so they are NEVER re-alerted
-        for (const s of freshData.subjects || []) {
-          for (const g of s.grades || []) {
-            knownKeysSet.add(makeGradeKey(s.subject, g.category, g.date, g.value));
-          }
+        for (const k of collectAllGradeKeys(freshData.subjects)) {
+          knownKeysSet.add(k);
         }
 
-        // Only write knownKeysSet to KV if data actually changed or first sync
         if (hasChanged || isFirstSync) {
           await saveUserKnownGradeKeys(kv, userId, knownKeysSet);
         }
@@ -2098,7 +2621,6 @@ async function handleDekanatRoutes(request, env, ctx) {
         memoryDekanatCache.set(sUid, { ts: Date.now(), data: freshData });
       }
 
-      // Only write cache to KV if data actually changed or first sync
       if ((hasChanged || !cached) && kv && userId && !checkKvBlocked()) {
         await globalSafeKvPut(kv, `dekanat_cache:${userId}`, JSON.stringify({ ts: Date.now(), data: freshData }));
       }
@@ -2106,6 +2628,7 @@ async function handleDekanatRoutes(request, env, ctx) {
       return json({
         ok: true,
         data: freshData,
+        dekanatToken,
         cached: false,
         lastSync: Date.now()
       });
@@ -2117,6 +2640,7 @@ async function handleDekanatRoutes(request, env, ctx) {
         return json({
           ok: true,
           data: cached.data,
+          dekanatToken,
           cached: true,
           offline: true,
           lastSync: cached.ts
@@ -2132,13 +2656,15 @@ async function handleDekanatRoutes(request, env, ctx) {
     try { body = await request.json(); } catch { body = {}; }
     const { userId } = body || {};
     if (userId) {
+      const okAuth = await verifyUserAccess(userId, body, request, env);
+      if (!okAuth) return json({ ok: false, error: 'Unauthorized' }, 403);
       const sUid = String(userId);
       memoryDekanatCreds.delete(sUid);
       memoryDekanatCache.delete(sUid);
-    }
-    if (kv && userId && !checkKvBlocked()) {
-      await globalSafeKvDelete(kv, `dekanat_creds:${userId}`);
-      await globalSafeKvDelete(kv, `dekanat_cache:${userId}`);
+      if (kv && !checkKvBlocked()) {
+        await globalSafeKvDelete(kv, `dekanat_creds:${userId}`);
+        await globalSafeKvDelete(kv, `dekanat_cache:${userId}`);
+      }
     }
     return json({ ok: true });
   }
@@ -2148,8 +2674,12 @@ async function handleDekanatRoutes(request, env, ctx) {
     let body;
     try { body = await request.json(); } catch { body = {}; }
     const { userId, notifsEnabled } = body || {};
-    if (userId && kv && !checkKvBlocked()) {
-      await globalSafeKvPut(kv, `notifs_enabled:${userId}`, notifsEnabled ? "1" : "0");
+    if (userId) {
+      const okAuth = await verifyUserAccess(userId, body, request, env);
+      if (!okAuth) return json({ ok: false, error: 'Unauthorized' }, 403);
+      if (kv && !checkKvBlocked()) {
+        await globalSafeKvPut(kv, `notifs_enabled:${userId}`, notifsEnabled ? "1" : "0");
+      }
     }
     return json({ ok: true, notifsEnabled: !!notifsEnabled });
   }
@@ -2161,8 +2691,13 @@ async function handleDekanatRoutes(request, env, ctx) {
     return json({ ok: true, notifsEnabled: enabled });
   }
 
-  // 6. POST/GET /dekanat/cron-run (manual or scheduled trigger)
+  // 6. POST/GET /dekanat/cron-run (protected admin trigger)
   if (url.pathname === '/dekanat/cron-run' && (request.method === 'POST' || request.method === 'GET')) {
+    let body = {};
+    if (request.method === 'POST') { try { body = await request.json(); } catch {} }
+    if (!(await verifyAdminAccess(body, request, env))) {
+      return json({ ok: false, error: 'Unauthorized' }, 403);
+    }
     const force = url.searchParams.get('force') !== '0';
     const lastRunRaw = kv ? await globalSafeKvGet(kv, 'cron_last_run') : null;
     let lastRun = null;
@@ -2171,9 +2706,14 @@ async function handleDekanatRoutes(request, env, ctx) {
     return json({ ...res, lastCronTrigger: lastRun });
   }
 
-  // 7. POST/GET /dekanat/test-notify
+  // 7. POST/GET /dekanat/test-notify (protected admin trigger)
   if (url.pathname === '/dekanat/test-notify' && (request.method === 'POST' || request.method === 'GET')) {
-    const targetId = url.searchParams.get('userId') || '918235475';
+    let body = {};
+    if (request.method === 'POST') { try { body = await request.json(); } catch {} }
+    if (!(await verifyAdminAccess(body, request, env))) {
+      return json({ ok: false, error: 'Unauthorized' }, 403);
+    }
+    const targetId = url.searchParams.get('userId') || String(env?.ADMIN_USER_ID || '918235475');
     await notifyTelegramNewGrade(env, targetId, {
       subject: 'Фізика напівпровідників',
       teacher: 'проф. Корж',
@@ -2203,7 +2743,7 @@ async function handlePushRoutes(request, env, ctx) {
 
   // GET /push/vapid-key
   if (url.pathname === '/push/vapid-key' && request.method === 'GET') {
-    return json({ publicKey: VAPID_PUBLIC_KEY });
+    return json({ publicKey: env?.VAPID_PUBLIC_KEY || VAPID_PUBLIC_KEY });
   }
 
   // POST /push/subscribe
@@ -2266,8 +2806,11 @@ async function handlePushRoutes(request, env, ctx) {
     return json({ ok: pushResult.ok, pushResult, endpoint: sub.endpoint });
   }
 
-  // GET /push/list
+  // GET /push/list (protected admin endpoint)
   if (url.pathname === '/push/list' && request.method === 'GET') {
+    if (!(await verifyAdminAccess({}, request, env))) {
+      return json({ error: 'Unauthorized' }, 403);
+    }
     if (!kv) return json({ keys: [] });
     const listed = await kv.list({ prefix: 'push_sub:' });
     return json({ keys: (listed.keys || []).map(k => k.name) });
@@ -2628,6 +3171,36 @@ export default {
     const pushResponse = await handlePushRoutes(request, env, ctx);
     if (pushResponse) return pushResponse;
 
+    // --- POST /auth/session: Verify Telegram MiniApp initData or Login Widget & return signed sessionToken ---
+    if (url.pathname === "/auth/session" && request.method === "POST") {
+      let body;
+      try { body = await request.json(); } catch { return json({ error: "Bad JSON" }, 400); }
+      if (!env?.BOT_TOKEN) return json({ error: "Server not configured" }, 500);
+
+      let verified = null;
+      if (body?.initData) {
+        verified = await verifyTelegramInitData(body.initData, env.BOT_TOKEN);
+      } else if (body?.widgetUser) {
+        verified = await verifyTelegramWidgetAuth(body.widgetUser, env.BOT_TOKEN);
+      }
+      if (!verified || !verified.id) {
+        return json({ ok: false, error: "Invalid signature" }, 401);
+      }
+      const sessionToken = await signSessionToken(verified.id, verified.username || "", env);
+      return json({
+        ok: true,
+        sessionToken,
+        user: {
+          id: String(verified.id),
+          first_name: verified.first_name || "",
+          last_name: verified.last_name || "",
+          username: verified.username || "",
+          photo_url: verified.photo_url || (env.WORKER_URL ? `${env.WORKER_URL}/avatar/${verified.id}` : ""),
+          sessionToken
+        }
+      });
+    }
+
     // --- /auth endpoint for browser URL links (?tg_token=...) ---
     if (url.pathname === "/auth" && request.method === "GET") {
       const token = url.searchParams.get("token");
@@ -2651,8 +3224,16 @@ export default {
         }
 
         await deleteLinkToken(token, env);
+        let outStr = raw;
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.id && !parsed.sessionToken) {
+            parsed.sessionToken = await signSessionToken(parsed.id, parsed.username || "", env);
+            outStr = JSON.stringify(parsed);
+          }
+        } catch {}
 
-        return new Response(raw, {
+        return new Response(outStr, {
           headers: {
             "Content-Type": "application/json",
             ...CORS_HEADERS,
@@ -2729,8 +3310,16 @@ export default {
           });
         }
 
-        // Successfully confirmed! Return user profile.
-        return new Response(item.userData, {
+        // Successfully confirmed! Attach signed sessionToken and return user profile.
+        let outStr = item.userData;
+        try {
+          const parsed = JSON.parse(item.userData);
+          if (parsed && parsed.id && !parsed.sessionToken) {
+            parsed.sessionToken = await signSessionToken(parsed.id, parsed.username || "", env);
+            outStr = JSON.stringify(parsed);
+          }
+        } catch {}
+        return new Response(outStr, {
           headers: {
             "Content-Type": "application/json",
             ...CORS_HEADERS,
@@ -2815,13 +3404,16 @@ export default {
         status,
         headers: {
           "Content-Type": "application/json",
-          "Access-Control-Allow-Origin": "*",
+          ...CORS_HEADERS,
         }
       });
 
       if (request.method === "GET") {
         const uid = url.searchParams.get("uid");
         if (!uid) return jsonRes({ error: "Missing uid" }, 400);
+        if (!(await verifyUserAccess(uid, {}, request, env))) {
+          return jsonRes({ ok: false, error: "Unauthorized" }, 401);
+        }
 
         if (memoryUserSyncCache.has(uid)) {
           return jsonRes({ ok: true, data: memoryUserSyncCache.get(uid) });
@@ -2847,6 +3439,9 @@ export default {
 
         const { uid, data } = body || {};
         if (!uid || !data) return jsonRes({ error: "Missing uid or data" }, 400);
+        if (!(await verifyUserAccess(uid, body, request, env))) {
+          return jsonRes({ ok: false, error: "Unauthorized" }, 401);
+        }
 
         try {
           const payload = {
@@ -2949,26 +3544,80 @@ export default {
         let synced = 0;
         const LEGACY = { fep11: "ФЕП-11с", fep12: "ФЕП-12с", fep13: "ФЕП-13с" };
         const page = await kv.list({ prefix: "u:", limit: 25, cursor });
+        const token = env.BOT_TOKEN;
         const tasks = page.keys.map(async (key) => {
           const uid = key.name.slice(2);
           if (!uid) return false;
-          const raw = await kv.get(key.name);
-          if (!raw) return false;
-          let p;
-          try { p = JSON.parse(raw); } catch { return false; }
-          let grp = p?.group;
-          if (!grp) return false;
+          let grp = "";
+          try {
+            const raw = await kv.get(key.name);
+            if (raw) {
+              const p = JSON.parse(raw);
+              grp = p?.group || "";
+            }
+          } catch {}
           if (LEGACY[grp]) grp = LEGACY[grp];
 
           if (!fbApiKey) return false;
+
+          let name = "";
+          let username = "";
+          let firstName = "";
+          let lastName = "";
+          try {
+            const rawInfo = await kv.get("uinfo:" + uid);
+            if (rawInfo) {
+              const inf = JSON.parse(rawInfo);
+              name = inf.name || "";
+              username = (inf.username || "").replace(/^@/, "");
+              if (!grp && inf.group) grp = inf.group;
+            }
+          } catch {}
+
+          if ((!name && !username) && token) {
+            try {
+              const tgRes = await fetch(`https://api.telegram.org/bot${token}/getChat`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ chat_id: uid }),
+                signal: AbortSignal.timeout(2500)
+              });
+              if (tgRes.ok) {
+                const tgData = await tgRes.json();
+                if (tgData.ok && tgData.result) {
+                  firstName = tgData.result.first_name || "";
+                  lastName = tgData.result.last_name || "";
+                  username = (tgData.result.username || "").replace(/^@/, "");
+                  name = [firstName, lastName].filter(Boolean).join(" ") || (username ? `@${username}` : "Студент");
+                  await kv.put("uinfo:" + uid, JSON.stringify({ id: uid, name, username, group: grp }), { expirationTtl: 86400 * 30 });
+                }
+              }
+            } catch {}
+          }
+
+          const fullName = name || [firstName, lastName].filter(Boolean).join(" ") || (username ? `@${username}` : "");
+          const displayName = username 
+            ? (fullName && fullName !== `@${username}` ? `${fullName} (@${username})` : `@${username}`)
+            : (fullName || "Користувач");
+
+          const fields = { id: { stringValue: uid } };
+          const updateMask = ["id"];
+          if (grp) { fields.group = { stringValue: grp }; updateMask.push("group"); }
+          if (firstName) { fields.first_name = { stringValue: firstName }; updateMask.push("first_name"); }
+          if (lastName) { fields.last_name = { stringValue: lastName }; updateMask.push("last_name"); }
+          if (username) { fields.username = { stringValue: username }; updateMask.push("username"); }
+          if (fullName) { fields.name = { stringValue: fullName }; fields.full_name = { stringValue: fullName }; updateMask.push("name", "full_name"); }
+          if (displayName) { fields.display_name = { stringValue: displayName }; updateMask.push("display_name"); }
+
+          const maskParams = updateMask.map(f => `updateMask.fieldPaths=${encodeURIComponent(f)}`).join("&");
           const firestoreUrl =
             `https://firestore.googleapis.com/v1/projects/telegram-xmice/databases/(default)/documents/users/${uid}` +
-            `?key=${fbApiKey}&updateMask.fieldPaths=group`;
+            `?key=${fbApiKey}&${maskParams}`;
 
           const res = await fetch(firestoreUrl, {
             method: "PATCH",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ fields: { group: { stringValue: grp } } }),
+            body: JSON.stringify({ fields }),
             signal: AbortSignal.timeout(6000)
           });
           return res.ok;
@@ -3010,28 +3659,9 @@ export default {
       if (request.method === "POST") {
         let body;
         try { body = await request.json(); } catch { return jsonRes({ error: "Bad JSON" }, 400); }
-        const { adminPass, adminUser, group = "fep13", data } = body || {};
-        const broadcastPass = env?.BROADCAST_PASSWORD;
-        const adminPassHash = "d16e394090d88753b438e3285c7843113a67729ff93f0994d30cd80faa36f6ee";
+        const { group = "fep13", data } = body || {};
 
-        let isAuthed = false;
-        if (adminUser) {
-          const u = String(adminUser).toLowerCase().replace("@", "");
-          if (u === "xmice" || String(adminUser) === String(env?.ADMIN_USER_ID || "918235475")) isAuthed = true;
-        }
-        if (!isAuthed && adminPass) {
-          if (broadcastPass && String(adminPass) === broadcastPass) {
-            isAuthed = true;
-          } else {
-            try {
-              const enc = new TextEncoder();
-              const buf = await crypto.subtle.digest("SHA-256", enc.encode(String(adminPass)));
-              const hashHex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
-              if (hashHex === adminPassHash) isAuthed = true;
-            } catch {}
-          }
-        }
-
+        const isAuthed = await verifyAdminAccess(body, request, env);
         if (!isAuthed) return jsonRes({ error: "Unauthorized" }, 403);
 
         const groupKey = "admin:" + String(group).toLowerCase();
@@ -3067,30 +3697,8 @@ export default {
       try { body = await request.json(); }
       catch { return jsonRes({ error: "Bad JSON" }, 400); }
 
-      const { adminPass, adminUser, group = "all", text } = body || {};
-      const broadcastPass = env?.BROADCAST_PASSWORD;
-      const adminPassHash = "d16e394090d88753b438e3285c7843113a67729ff93f0994d30cd80faa36f6ee";
-
-      let isAuthed = false;
-      if (adminUser) {
-        const u = String(adminUser).toLowerCase().replace("@", "");
-        if (u === "xmice" || String(adminUser) === String(env?.ADMIN_USER_ID || "918235475")) {
-          isAuthed = true;
-        }
-      }
-      if (!isAuthed && adminPass) {
-        if (broadcastPass && String(adminPass) === broadcastPass) {
-          isAuthed = true;
-        } else {
-          try {
-            const enc = new TextEncoder();
-            const buf = await crypto.subtle.digest("SHA-256", enc.encode(String(adminPass)));
-            const hashHex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
-            if (hashHex === adminPassHash) isAuthed = true;
-          } catch {}
-        }
-      }
-
+      const { group = "all", text } = body || {};
+      const isAuthed = await verifyAdminAccess(body, request, env);
       if (!isAuthed) {
         return jsonRes({ error: "Unauthorized" }, 403);
       }
@@ -3110,7 +3718,6 @@ export default {
 
       const sendTg = async (chatId, msg) => {
         try {
-          // 1. Try sending Markdown
           let r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
             method: "POST",
             headers: { "content-type": "application/json" },
@@ -3118,7 +3725,6 @@ export default {
           });
           let res = await r.json().catch(() => null);
           if (!res?.ok) {
-            // Fallback plain text
             r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
               method: "POST",
               headers: { "content-type": "application/json" },
@@ -3138,17 +3744,13 @@ export default {
         const fbApiKey = getFirestoreApiKey(env);
         if (fbApiKey) {
           try {
-            const fUrl = `https://firestore.googleapis.com/v1/projects/telegram-xmice/databases/(default)/documents/users?pageSize=300&key=${fbApiKey}`;
-            const res = await fetch(fUrl);
-            if (res.ok) {
-              const data = await res.json();
-              users = (data.documents || []).map(doc => {
-                const f = doc.fields || {};
-                const id = f.id?.stringValue || doc.name.split("/").pop();
-                const grp = f.group?.stringValue || "";
-                return { id: String(id), group: grp };
-              });
-            }
+            const docs = await fetchAllFirestoreUsers(fbApiKey);
+            users = docs.map(doc => {
+              const f = doc.fields || {};
+              const id = f.id?.stringValue || doc.name.split("/").pop();
+              const grp = f.group?.stringValue || "";
+              return { id: String(id), group: grp };
+            });
           } catch (e) {
             console.error("Firestore broadcast fetch error:", e);
           }
@@ -3210,14 +3812,9 @@ export default {
 
       let body;
       try { body = await request.json(); } catch { return jsonRes({ error: "Bad JSON" }, 400); }
-      const { adminUser, adminPass, target, text } = body || {};
+      const { target, text } = body || {};
 
-      let isAuthed = false;
-      if (adminUser) {
-        const u = String(adminUser).toLowerCase().replace("@", "");
-        if (u === "xmice" || String(adminUser) === String(env.ADMIN_USER_ID || "918235475")) isAuthed = true;
-      }
-      if (!isAuthed && adminPass && env?.BROADCAST_PASSWORD && (String(adminPass) === env.BROADCAST_PASSWORD)) isAuthed = true;
+      const isAuthed = await verifyAdminAccess(body, request, env);
       if (!isAuthed) return jsonRes({ error: "Unauthorized" }, 401);
 
       if (!target || !text) return jsonRes({ error: "Missing target or text" }, 400);
@@ -3244,6 +3841,14 @@ export default {
     }
 
     if (request.method !== "POST") return new Response("OK");
+
+    // Optional Telegram Webhook Secret Token verification (prevents forged webhook updates)
+    if (env?.WEBHOOK_SECRET) {
+      const tgSecret = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
+      if (!timingSafeEqualStr(tgSecret, String(env.WEBHOOK_SECRET))) {
+        return new Response("Forbidden", { status: 403 });
+      }
+    }
 
     try {
       let update;
@@ -3594,11 +4199,26 @@ export default {
       memoryPrefs.set(sUid, { ts: Date.now(), p: data });
       await safeKvPut(kvKey(uid), JSON.stringify(data));
       if (data?.group && env.FIREBASE_API_KEY) {
-        const firestoreUrl = `https://firestore.googleapis.com/v1/projects/telegram-xmice/databases/(default)/documents/users/${sUid}?key=${env.FIREBASE_API_KEY}&updateMask.fieldPaths=group`;
+        let uCard = memoryUserCards.get(sUid);
+        const fields = { group: { stringValue: data.group } };
+        const mask = ["group"];
+        if (uCard?.name && uCard.name !== "Користувач" && uCard.name !== "Студент") {
+          fields.name = { stringValue: uCard.name };
+          fields.full_name = { stringValue: uCard.name };
+          mask.push("name", "full_name");
+        }
+        if (uCard?.username) {
+          const rawU = uCard.username.replace(/^@/, "");
+          fields.username = { stringValue: rawU };
+          fields.display_name = { stringValue: uCard.name ? `${uCard.name} (@${rawU})` : `@${rawU}` };
+          mask.push("username", "display_name");
+        }
+        const maskStr = mask.map(f => `updateMask.fieldPaths=${encodeURIComponent(f)}`).join("&");
+        const firestoreUrl = `https://firestore.googleapis.com/v1/projects/telegram-xmice/databases/(default)/documents/users/${sUid}?key=${env.FIREBASE_API_KEY}&${maskStr}`;
         fetch(firestoreUrl, {
           method: "PATCH",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ fields: { group: { stringValue: data.group } } }),
+          body: JSON.stringify({ fields }),
           signal: AbortSignal.timeout(3000)
         }).catch(() => {});
       }
@@ -4048,17 +4668,32 @@ const editPlain = (chatId, msgId, text, reply_markup) =>
         }
 
         const now = String(Date.now());
+        const uFirstName = from.first_name ?? "";
+        const uLastName = from.last_name ?? "";
+        const uUsername = (from.username ?? "").replace(/^@/, "");
+        const uFullName = [uFirstName, uLastName].filter(Boolean).join(" ") || (uUsername ? `@${uUsername}` : "Користувач");
+        const uDisplayName = uUsername
+          ? (uFullName && uFullName !== `@${uUsername}` ? `${uFullName} (@${uUsername})` : `@${uUsername}`)
+          : uFullName;
+
         const fields = {
           id:            { stringValue: uidStr },
-          first_name:    { stringValue: from.first_name ?? "" },
-          last_name:     { stringValue: from.last_name  ?? "" },
-          username:      { stringValue: from.username   ?? "" },
+          first_name:    { stringValue: uFirstName },
+          last_name:     { stringValue: uLastName },
+          username:      { stringValue: uUsername },
+          name:          { stringValue: uFullName },
+          full_name:     { stringValue: uFullName },
+          display_name:  { stringValue: uDisplayName },
           photo_url:     { stringValue: photo_url },
           last_seen:     { integerValue: now },
           last_seen_bot: { integerValue: now },
         };
 
-        const updateMaskFields = ["id", "first_name", "last_name", "username", "photo_url", "last_seen", "last_seen_bot"];
+        const updateMaskFields = [
+          "id", "first_name", "last_name", "username",
+          "name", "full_name", "display_name",
+          "photo_url", "last_seen", "last_seen_bot"
+        ];
 
         if (userGroup) {
           fields.group = { stringValue: userGroup };
@@ -4084,8 +4719,8 @@ const editPlain = (chatId, msgId, text, reply_markup) =>
           }
         }
 
-        const uName = [from.first_name, from.last_name].filter(Boolean).join(" ") || "Студент";
-        const uUser = from.username || "";
+        const uName = uFullName || "Студент";
+        const uUser = uUsername || "";
         const uGroup = userGroup || "";
 
         if (uUser) {
@@ -4127,19 +4762,18 @@ const editPlain = (chatId, msgId, text, reply_markup) =>
       const fbApiKey = getFirestoreApiKey(env);
       if (fbApiKey) {
         try {
-          const url = `https://firestore.googleapis.com/v1/projects/telegram-xmice/databases/(default)/documents/users?pageSize=300&key=${fbApiKey}`;
-          const res = await fetch(url);
-          if (res.ok) {
-            const data = await res.json();
-            const users = (data.documents || []).map(doc => {
+          const docs = await fetchAllFirestoreUsers(fbApiKey);
+          if (docs.length > 0) {
+            const users = docs.map(doc => {
               const f = doc.fields || {};
               const id = f.id?.stringValue || doc.name.split("/").pop();
               const fn = f.first_name?.stringValue || "";
               const ln = f.last_name?.stringValue || "";
-              const uname = f.username?.stringValue || "";
+              const uname = (f.username?.stringValue || "").replace(/^@/, "");
               const grp = f.group?.stringValue || "";
-              const name = [fn, ln].filter(Boolean).join(" ") || uname || "Студент";
-              return { id: String(id), name, first_name: fn, last_name: ln, username: uname, group: grp };
+              const name = f.name?.stringValue || f.full_name?.stringValue || [fn, ln].filter(Boolean).join(" ") || (uname ? `@${uname}` : "Студент");
+              const displayName = f.display_name?.stringValue || (uname ? (name && name !== `@${uname}` ? `${name} (@${uname})` : `@${uname}`) : name);
+              return { id: String(id), name, display_name: displayName, first_name: fn, last_name: ln, username: uname, group: grp };
             });
 
             if (users.length > 0) {
@@ -4402,6 +5036,122 @@ const editPlain = (chatId, msgId, text, reply_markup) =>
       // 3. /users or /recent
       if (cmd === "/users" || cmd === "/recent") {
         await renderSearchResults(remainder, activeChatId, 0);
+        return true;
+      }
+
+      // 4.5. /syncusers or /sync
+      if (cmd === "/syncusers" || cmd === "/sync") {
+        await api("sendMessage", {
+          chat_id: activeChatId,
+          text: "⏳ <b>Починаю синхронізацію користувачів з Firebase...</b>\nОновлюю імена, @юзернейми та групи в базі даних.",
+          parse_mode: "HTML",
+          reply_to_message_id: currentMsg?.message_id,
+        });
+
+        let totalSynced = 0;
+        let cursor = undefined;
+        let pages = 0;
+        const fbApiKey = getFirestoreApiKey(env);
+        const botTok = env.BOT_TOKEN;
+
+        try {
+          do {
+            const page = await KV.list({ prefix: "u:", limit: 25, cursor });
+            cursor = page.cursor;
+            pages++;
+
+            const batch = page.keys.map(async (key) => {
+              const uid = key.name.slice(2);
+              if (!uid) return false;
+              let grp = "";
+              try {
+                const raw = await KV.get(key.name);
+                if (raw) {
+                  const p = JSON.parse(raw);
+                  grp = p?.group || "";
+                }
+              } catch {}
+              if (LEGACY_GROUP_NAMES[grp]) grp = LEGACY_GROUP_NAMES[grp];
+
+              let name = "";
+              let username = "";
+              let firstName = "";
+              let lastName = "";
+              try {
+                const rawInfo = await KV.get("uinfo:" + uid);
+                if (rawInfo) {
+                  const inf = JSON.parse(rawInfo);
+                  name = inf.name || "";
+                  username = (inf.username || "").replace(/^@/, "");
+                  if (!grp && inf.group) grp = inf.group;
+                }
+              } catch {}
+
+              if ((!name && !username) && botTok) {
+                try {
+                  const tgRes = await fetch(`https://api.telegram.org/bot${botTok}/getChat`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ chat_id: uid }),
+                    signal: AbortSignal.timeout(2500)
+                  });
+                  if (tgRes.ok) {
+                    const tgData = await tgRes.json();
+                    if (tgData.ok && tgData.result) {
+                      firstName = tgData.result.first_name || "";
+                      lastName = tgData.result.last_name || "";
+                      username = (tgData.result.username || "").replace(/^@/, "");
+                      name = [firstName, lastName].filter(Boolean).join(" ") || (username ? `@${username}` : "Студент");
+                      await safeKvPut("uinfo:" + uid, JSON.stringify({ id: uid, name, username, group: grp }), { expirationTtl: 86400 * 30 });
+                    }
+                  }
+                } catch {}
+              }
+
+              const fullName = name || [firstName, lastName].filter(Boolean).join(" ") || (username ? `@${username}` : "");
+              const displayName = username 
+                ? (fullName && fullName !== `@${username}` ? `${fullName} (@${username})` : `@${username}`)
+                : (fullName || "Користувач");
+
+              if (!fbApiKey) return false;
+
+              const fields = { id: { stringValue: uid } };
+              const updateMask = ["id"];
+              if (grp) { fields.group = { stringValue: grp }; updateMask.push("group"); }
+              if (firstName) { fields.first_name = { stringValue: firstName }; updateMask.push("first_name"); }
+              if (lastName) { fields.last_name = { stringValue: lastName }; updateMask.push("last_name"); }
+              if (username) { fields.username = { stringValue: username }; updateMask.push("username"); }
+              if (fullName) { fields.name = { stringValue: fullName }; fields.full_name = { stringValue: fullName }; updateMask.push("name", "full_name"); }
+              if (displayName) { fields.display_name = { stringValue: displayName }; updateMask.push("display_name"); }
+
+              const maskParams = updateMask.map(f => `updateMask.fieldPaths=${encodeURIComponent(f)}`).join("&");
+              const firestoreUrl = `https://firestore.googleapis.com/v1/projects/telegram-xmice/databases/(default)/documents/users/${uid}?key=${fbApiKey}&${maskParams}`;
+              const res = await fetch(firestoreUrl, {
+                method: "PATCH",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ fields }),
+                signal: AbortSignal.timeout(5000)
+              });
+              return res.ok;
+            });
+
+            const resList = await Promise.all(batch);
+            totalSynced += resList.filter(Boolean).length;
+          } while (cursor && pages < 10);
+
+          await api("sendMessage", {
+            chat_id: activeChatId,
+            text: `✅ <b>Синхронізацію успішно завершено!</b>\n👥 Оновлено у Firebase: <b>${totalSynced}</b> користувачів.\n\nТепер у Firebase і в адмінці відображаються реальні імена та @юзернейми.`,
+            parse_mode: "HTML",
+            reply_to_message_id: currentMsg?.message_id,
+          });
+        } catch (e) {
+          await api("sendMessage", {
+            chat_id: activeChatId,
+            text: `⚠️ Помилка синхронізації: ${e.message}`,
+            reply_to_message_id: currentMsg?.message_id,
+          });
+        }
         return true;
       }
 
@@ -5858,12 +6608,20 @@ if (data === "link:site") {
 
     // Helper to confirm and bind student account
     const confirmAccountLinking = async (linkCode) => {
+      const uFirst = msg.from.first_name ?? "";
+      const uLast = msg.from.last_name ?? "";
+      const uUser = (msg.from.username ?? "").replace(/^@/, "");
+      const uFull = [uFirst, uLast].filter(Boolean).join(" ") || (uUser ? `@${uUser}` : "Користувач");
+      const uDisplay = uUser ? (uFull && uFull !== `@${uUser}` ? `${uFull} (@${uUser})` : `@${uUser}`) : uFull;
       const userData = {
-        id:         String(msg.from.id),
-        first_name: msg.from.first_name ?? "",
-        last_name:  msg.from.last_name  ?? "",
-        username:   msg.from.username   ?? "",
-        photo_url:  WORKER_URL ? `${WORKER_URL}/avatar/${msg.from.id}` : "",
+        id:           String(msg.from.id),
+        first_name:   uFirst,
+        last_name:    uLast,
+        username:     uUser,
+        name:         uFull,
+        full_name:    uFull,
+        display_name: uDisplay,
+        photo_url:    WORKER_URL ? `${WORKER_URL}/avatar/${msg.from.id}` : "",
       };
 
       await storeAuthCode(linkCode, userData, 600, env);
@@ -5922,12 +6680,20 @@ if (data === "link:site") {
     if (text.startsWith("/start link_")) {
       const linkToken = text.replace("/start link_", "").trim();
       if (linkToken) {
+        const uFirst = msg.from.first_name ?? "";
+        const uLast = msg.from.last_name ?? "";
+        const uUser = (msg.from.username ?? "").replace(/^@/, "");
+        const uFull = [uFirst, uLast].filter(Boolean).join(" ") || (uUser ? `@${uUser}` : "Користувач");
+        const uDisplay = uUser ? (uFull && uFull !== `@${uUser}` ? `${uFull} (@${uUser})` : `@${uUser}`) : uFull;
         const userData = {
-          id:         String(msg.from.id),
-          first_name: msg.from.first_name ?? "",
-          last_name:  msg.from.last_name  ?? "",
-          username:   msg.from.username   ?? "",
-          photo_url:  WORKER_URL ? `${WORKER_URL}/avatar/${msg.from.id}` : "",
+          id:           String(msg.from.id),
+          first_name:   uFirst,
+          last_name:    uLast,
+          username:     uUser,
+          name:         uFull,
+          full_name:    uFull,
+          display_name: uDisplay,
+          photo_url:    WORKER_URL ? `${WORKER_URL}/avatar/${msg.from.id}` : "",
         };
 
         await storeLinkToken(linkToken, userData, 600, env);
@@ -6102,15 +6868,14 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
   const kv = env?.PREFS_KV;
   if (!kv) return { ok: false, reason: "No PREFS_KV binding" };
 
-  // ── Kyiv time: UTC+2 (winter) or UTC+3 (summer) ──
-  const now = new Date();
-  const tzOffset = Math.round((Number(env.TZ_OFFSET_MIN) || 180) / 60);
-  const kyivHour = (now.getUTCHours() + tzOffset) % 24;
-  const kyivMin = now.getUTCMinutes();
-  const isNight = kyivHour >= 0 && kyivHour < 7;
+  // ── Exact DST-aware Kyiv time (UTC+2 winter / UTC+3 summer automatically) ──
+  const kp = getKyivDateParts();
+  const kyivHour = kp.hour;
+  const isNight = kyivHour >= 1 && kyivHour < 7;
 
-  // Skip if user was checked within last 45 min (ensures all users are rotated ~once per hour)
-  const SKIP_IF_NEWER_MS = (options.skipMs !== undefined) ? options.skipMs : (45 * 60 * 1000);
+  // Smart adaptive frequency: 3 hours at deep night (01:00–06:59) to save KV/CPU, 45 min during study/daytime hours
+  const defaultSkipMs = isNight ? (3 * 60 * 60 * 1000) : (45 * 60 * 1000);
+  const SKIP_IF_NEWER_MS = (options.skipMs !== undefined) ? options.skipMs : defaultSkipMs;
 
   let checkedCount = 0;
   let newGradesTotal = 0;
@@ -6124,17 +6889,10 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
       return { ok: true, checkedCount: 0, users: [] };
     }
 
-    // Cloudflare Free Worker limit: max 50 subrequests per invocation.
-    // Each student dekanat fetch takes ~7-9 subrequests, so max batch size is 4 (~32 subrequests, safely under 50 limit).
-    // With cron running every 10 min (6 runs/hr), batch = min(4, ceil(N / 6)) guarantees all students checked every hour.
     const BATCH_SIZE = Math.min(4, Math.max(2, Math.ceil(allKeys.length / 6)));
-
-    // Deterministic time-based cursor (0 KV writes!)
-    // 10-minute interval index since epoch ensures consistent rotation across cron triggers
     const intervalIndex = Math.floor(Date.now() / (10 * 60 * 1000));
     const cursor = (intervalIndex * BATCH_SIZE) % allKeys.length;
 
-    // Pick rotating users safely within subrequest limits (optimized fetchDekanatGrades = ~10 req/user)
     const selectedKeys = [];
     for (let i = 0; i < BATCH_SIZE && i < allKeys.length; i++) {
       const idx = (cursor + i) % allKeys.length;
@@ -6153,21 +6911,26 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
       const userId = key.name.replace('dekanat_creds:', '');
       try {
         const rawCreds = await globalSafeKvGet(kv, key.name);
-        if (!rawCreds) continue;
-        const { user_name, user_pwd } = JSON.parse(rawCreds);
+        const dec = await decryptDekanatCreds(rawCreds, env);
+        if (!dec?.creds) continue;
+        const { user_name, user_pwd } = dec.creds;
         if (!user_name || !user_pwd) continue;
+
+        // Transparently upgrade legacy plaintext creds to AES-GCM encrypted storage
+        if (!dec.wasEncrypted && !checkKvBlocked()) {
+          const upgraded = await encryptDekanatCreds(dec.creds, env);
+          await globalSafeKvPut(kv, key.name, upgraded);
+        }
 
         // Load cached grades
         const rawCache = await globalSafeKvGet(kv, `dekanat_cache:${userId}`);
         const cached = rawCache ? JSON.parse(rawCache) : null;
 
-        // Skip if recently synced (within last 45 min)
         if (!options.force && cached && cached.ts && (Date.now() - cached.ts) < SKIP_IF_NEWER_MS) {
           userResults.push({ userId, user_name, skipped: 'recently_synced', ts: cached.ts });
           continue;
         }
 
-        // Fetch fresh data from Dekanat
         let freshData;
         try {
           freshData = await fetchDekanatGrades(user_name, user_pwd);
@@ -6182,17 +6945,13 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
         const cachedFp = cached?.data ? getGradesFingerprint(cached.data) : null;
         const freshFp = getGradesFingerprint(freshData);
 
-        // Load persistent known keys for this student
         const knownKeysSet = await getUserKnownGradeKeys(kv, userId);
         if (cached && cached.data && Array.isArray(cached.data.subjects)) {
-          for (const s of cached.data.subjects) {
-            for (const g of s.grades || []) {
-              knownKeysSet.add(makeGradeKey(s.subject, g.category, g.date, g.value));
-            }
+          for (const k of collectAllGradeKeys(cached.data.subjects)) {
+            knownKeysSet.add(k);
           }
         }
 
-        // First sync baseline guard: if user has no known keys recorded yet, this is baseline snapshot!
         const isFirstSync = (knownKeysSet.size === 0);
 
         if (!isFirstSync && Array.isArray(freshData.subjects)) {
@@ -6202,7 +6961,7 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
             newGradesTotal += newGrades.length;
             for (const ng of newGrades) {
               ng.userName = user_name;
-              knownKeysSet.add(makeGradeKey(ng.subject, ng.category, ng.date, ng.value));
+              knownKeysSet.add(ng.gradeKey || makeGradeKey(ng.subject, ng.category, ng.date, ng.value, ng.occurrence || 1));
               if (ctx && ctx.waitUntil) {
                 ctx.waitUntil(notifyTelegramNewGrade(env, userId, ng));
               } else {
@@ -6212,22 +6971,17 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
           }
         }
 
-        // Commit all current grades to knownKeysSet so they are NEVER re-alerted
-        for (const s of freshData.subjects || []) {
-          for (const g of s.grades || []) {
-            knownKeysSet.add(makeGradeKey(s.subject, g.category, g.date, g.value));
-          }
+        for (const k of collectAllGradeKeys(freshData.subjects)) {
+          knownKeysSet.add(k);
         }
 
         const hasDataChanged = !cachedFp || cachedFp !== freshFp || hasNewGrades || isFirstSync;
 
-        // ONLY write to KV if grades or absences actually changed! Zero KV writes on routine runs.
         if (hasDataChanged && !checkKvBlocked()) {
           await saveUserKnownGradeKeys(kv, userId, knownKeysSet);
           await globalSafeKvPut(kv, `dekanat_cache:${userId}`, JSON.stringify({ ts: Date.now(), data: freshData }));
         }
 
-        // Always update in-memory runtime cache
         const sUid = String(userId);
         memoryDekanatCache.set(sUid, { ts: Date.now(), data: freshData });
 
