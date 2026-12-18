@@ -12,7 +12,7 @@
       ╚═════════╝               
 */
 
-const CACHE_NAME = 'fep-schedule-v18-exams';
+const CACHE_NAME = 'fep-schedule-v19-snow';
 const OFFLINE_PAGE = './index.html';
 
 const PRECACHE_URLS = [
