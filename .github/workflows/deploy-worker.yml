@@ -18,6 +18,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Test grade checks and personal study plans
+        run: node --test grade-queue.test.cjs study-plan.test.cjs
+
       - name: Check Cloudflare API Token
         id: check_token
         env:
@@ -34,5 +37,6 @@ jobs:
         if: steps.check_token.outputs.has_token == 'true'
         uses: cloudflare/wrangler-action@v3
         with:
+          wranglerVersion: "4.143.0"
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

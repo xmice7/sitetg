@@ -841,11 +841,10 @@ const memoryUserCards = new Map();     // uid -> { id, name, username, group, ts
 const memoryUsernameToUid = new Map(); // username -> uid
 const memoryDekanatLastChecked = new Map(); // userId -> ts
 let memoryCronLastRun = null;          // { ts, cron }
-let memoryCronLastRunKvTs = 0;         // last KV write timestamp for cron_last_run
 let memoryCredsIndex = null;           // { ts, keys: string[] }
 
 const CREDS_INDEX_KEY = 'dekanat_creds_index';
-const CREDS_INDEX_RAM_TTL_MS = 30 * 60 * 1000;
+const CREDS_INDEX_RAM_TTL_MS = 60 * 1000;
 const CREDS_INDEX_KV_TTL_MS = 6 * 3600 * 1000;
 
 async function getDekanatCredsKeyList(kv, forceRefresh = false) {
@@ -1859,14 +1858,98 @@ function parseSubjectMarksHtml(html, optText, escSurname) {
   return { matched: false };
 }
 
+function studyTerm({ year, month, day } = getKyivDateParts()) {
+  const first = month >= 9 || month === 1 || (month === 2 && day < 8);
+  return { year: month >= 9 ? year : year - 1, semester: first ? 1 : 2 };
+}
+
+function planKey(name) {
+  return String(name || '').normalize('NFC').toLowerCase()
+    .replace(/[\s'’ʼ‘\x60‐‑–—.-]+/gu, '');
+}
+
+function currentPlan(data, term = studyTerm()) {
+  const plan = data?.studyPlan;
+  return plan?.year === term.year && plan.semester === term.semester &&
+    plan.checkedAt > 0 && Array.isArray(plan.subjects) && plan.subjects.length &&
+    data.subjects?.length === plan.subjects.length &&
+    plan.subjects.every((row, i) => row.subject === data.subjects[i]?.subject) ? plan : null;
+}
+
+// Parse the two sections independently. Electives are listed AFTER both semesters.
+function parseStudyPlan(html, term) {
+  if (!html || /Access violation|Internal Application Error/i.test(html)) return null;
+  const year = stripTags(html).match(/(\d{4})\s*[/–-]\s*(\d{4})\s*навчальн/i);
+  if (year && (+year[1] !== term.year || +year[2] !== term.year + 1)) return null;
+  let section = 0, completed = false;
+  const rows = [], electives = [];
+  for (const row of html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/gi)) {
+    const cells = Array.from(row[1].matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]\s*>/gi),
+      m => stripTags(m[1]));
+    const heading = cells.join(' ');
+    const half = heading.match(/^\s*([12])\s*півріччя/i);
+    if (half) { section = Number(half[1]); continue; }
+    if (/вибірковий\s*компонент/i.test(heading)) { section = 'electives'; continue; }
+    if (/^\s*разом/i.test(heading)) {
+      if (section === term.semester) completed = true;
+      section = 0;
+      continue;
+    }
+    if (!/^\d+\.?$/.test(cells[0]) || !cells[1]) continue;
+    if (section === 'electives' && parseInt(cells[2], 10) === term.semester) {
+      electives.push({ subject: cells[1], teacher: cells[6], credits: cells[3] });
+    } else if (section === term.semester) {
+      rows.push({ subject: cells[1], teacher: cells[11], credits: cells[2] });
+    }
+  }
+  const subjects = [], keys = new Set();
+  const add = row => {
+    const key = planKey(row.subject);
+    if (!key || keys.has(key)) return;
+    keys.add(key);
+    const credits = Number(String(row.credits).replace(',', '.'));
+    subjects.push({ subject: row.subject, teacher: row.teacher || '—',
+      credits: credits > 0 && credits <= 30 ? credits : null });
+  };
+  let index = 0;
+  for (const row of rows) {
+    if (/дисциплін[а-яіїєґ]*\s*вільного\s*вибору/i.test(row.subject)) {
+      const elective = electives[index++];
+      if (!elective) return null;
+      add({ ...elective, credits: elective.credits || row.credits });
+    } else add(row);
+  }
+  if (!completed || !rows.length || !subjects.length) return null;
+  for (const elective of electives.slice(index)) add(elective);
+  return { ...term, checkedAt: Date.now(), subjects };
+}
+
+function matchPlanOptions(options, plan) {
+  const names = new Map(plan.subjects.map(s => [planKey(s.subject), s.subject]));
+  const matches = new Map();
+  for (const opt of options) {
+    const subject = names.get(planKey(opt.text));
+    if (!subject) continue;
+    // Distinct IDs with identical names cannot be disambiguated by title.
+    if (!matches.has(subject)) matches.set(subject, { ...opt, subject });
+    else if (matches.get(subject)?.value !== opt.value) matches.set(subject, null);
+  }
+  return [...matches.values()].filter(Boolean);
+}
+
+const GRADE_REQUEST_LIMIT = 46; // Four spare external requests on Workers Free.
+
 async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
-  const lightMode = Boolean(options?.lightMode);
   const cachedData = options?.cachedData || null;
-  const subreqCounter = options?.subreqCounter || null;
-  const countFetch = () => { if (subreqCounter) subreqCounter.count++; };
+  const subreqCounter = options.subreqCounter || { count: 0 };
+  const countFetch = () => {
+    if (subreqCounter.count >= GRADE_REQUEST_LIMIT) throw new Error('SUBREQUEST_BUDGET');
+    subreqCounter.count++;
+  };
 
   countFetch();
   const initRes = await fetch(`${DEKANAT_CLASSMAN_URL}?n=999`, {
+    redirect: "manual",
     headers: {
       'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1'
     },
@@ -1964,42 +2047,22 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
   let grp = homeDossier.group || cachedData?.group || "";
   let curCourse = homeDossier.course || "";
 
-  const subjectMap = new Map();
-  const hasCachedSubjects = Boolean(lightMode && Array.isArray(cachedData?.subjects) && cachedData.subjects.length > 0);
-  if (hasCachedSubjects) {
-    for (const s of cachedData.subjects) {
-      if (!s?.subject) continue;
-      subjectMap.set(s.subject, {
-        subject: s.subject,
-        teacher: s.teacher || "—",
-        credits: s.credits || null,
-        total: s.total || 0,
-        ects: s.ects || "",
-        grades: Array.isArray(s.grades) ? s.grades.map(g => ({ ...g })) : [],
-        absencesCount: s.absencesCount || 0
-      });
-    }
-  }
-
-  const kpNow = getKyivDateParts();
-  const isFirstSem = (kpNow.month >= 9 || kpNow.month === 1 || (kpNow.month === 2 && kpNow.day < 8));
-  const targetSem = isFirstSem ? 1 : 2;
-  const targetHlf = isFirstSem ? "0" : "1";
-
-  // 1. Fetch and parse Individual Study Plan (skip in lightMode when cached subjects exist to save subrequests!)
-  let planHtml = "";
-  if (!hasCachedSubjects) {
+  const term = studyTerm();
+  const targetHlf = term.semester === 1 ? "0" : "1";
+  const previousPlan = currentPlan(cachedData, term);
+  let studyPlan = previousPlan;
+  if (!previousPlan || options.refreshPlan || Date.now() - previousPlan.checkedAt >= 86400000) {
     try {
       const allLinks = [...postHtml.matchAll(/<a\b[^>]*href=["\x27]([^"'\x27]+)["\x27][^>]*>([\s\S]*?)<\/a>/gi)];
       const planLink = allLinks.find(m => /індивідуальний\s*навчальний\s*план/i.test(m[2]));
-      let planUrl = planLink
+      const planUrl = planLink
         ? planLink[1].replace(/&amp;/g, '&')
         : `html_doc.cgi?actions=140&varZv=1014&sesID=${sesID}`;
-      if (!planUrl.startsWith("http")) {
-        planUrl = "https://dekanat.lnu.edu.ua/cgi-bin/" + planUrl.replace("./", "");
-      }
+      const resolved = new URL(planUrl, DEKANAT_CLASSMAN_URL);
+      if (resolved.origin !== new URL(DEKANAT_CLASSMAN_URL).origin) throw new Error('INVALID_PLAN_URL');
       countFetch();
-      const pRes = await fetch(planUrl, {
+      const pRes = await fetch(resolved.href, {
+        redirect: "manual",
         headers: {
           "Referer": currentUrl,
           "User-Agent": 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
@@ -2009,82 +2072,22 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
       });
       if (pRes.ok) {
         const pBuf = await pRes.arrayBuffer();
-        planHtml = win1251Decoder.decode(pBuf);
+        studyPlan = parseStudyPlan(win1251Decoder.decode(pBuf), term) || previousPlan;
       }
-    } catch (e) {}
+    } catch {
+      // Only the same student's verified plan for this term may be reused.
+    }
   }
+  if (!studyPlan) throw new Error('STUDY_PLAN_UNAVAILABLE');
 
-  if (planHtml) {
-    // Extract electives (ВИБІРКОВИЙ КОМПОНЕНТ) as a list per semester so 2+ electives are preserved
-    const electivesBySem = new Map();
-    const electiveTableMatch = planHtml.match(/<table[^>]*>[\s\S]*?ВИБІРКОВИЙ\s*КОМПОНЕНТ[\s\S]*?<\/table>/i);
-    if (electiveTableMatch) {
-      const rows = [...electiveTableMatch[0].matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)];
-      for (const r of rows) {
-        const cells = [...r[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map(c => stripTags(c[1]));
-        if (cells.length >= 3) {
-          const subj = cells[1];
-          const sem = parseInt(cells[2], 10);
-          const teacher = cells[6] || "";
-          if (subj && !isNaN(sem)) {
-            if (!electivesBySem.has(sem)) electivesBySem.set(sem, []);
-            electivesBySem.get(sem).push({ subject: subj, teacher });
-          }
-        }
-      }
-    }
-
-    let curSem = 0;
-    const rows = [...planHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)];
-    for (const r of rows) {
-      const rText = stripTags(r[1]);
-      if (/1\s*півріччя/i.test(rText)) {
-        curSem = 1;
-        continue;
-      } else if (/2\s*півріччя/i.test(rText)) {
-        curSem = 2;
-        continue;
-      } else if (/Разом\s*за\s*рік/i.test(rText) || /ВИБІРКОВИЙ\s*КОМПОНЕНТ/i.test(rText)) {
-        curSem = 0;
-      }
-
-      if (curSem !== targetSem) continue;
-
-      const cells = [...r[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map(c => stripTags(c[1]));
-      if (cells.length >= 10) {
-        const num = parseInt(cells[0], 10);
-        let subj = cells[1];
-        let teacher = cells[11] || "";
-        // Extract ECTS credits from INP row (typically column 3 or 4 in LNU INP table)
-        let credits = 0;
-        for (const cIdx of [3, 4, 2]) {
-          const parsedCr = parseFloat(String(cells[cIdx] || "").replace(",", "."));
-          if (!isNaN(parsedCr) && parsedCr >= 1 && parsedCr <= 30 && cIdx !== 2) {
-            credits = parsedCr;
-            break;
-          }
-        }
-
-        if (!isNaN(num) && subj) {
-          if (/дисциплін[а-я]*\s*вільного\s*вибору/i.test(subj)) {
-            const electList = electivesBySem.get(curSem);
-            const elect = (electList && electList.length > 0) ? electList.shift() : null;
-            if (elect) {
-              subj = elect.subject;
-              if (elect.teacher && (!teacher || teacher === "—")) teacher = elect.teacher;
-            }
-          }
-          subjectMap.set(subj, {
-            subject: subj,
-            teacher: teacher || "—",
-            credits: credits || null,
-            total: 0,
-            ects: "",
-            grades: []
-          });
-        }
-      }
-    }
+  const previous = new Map((previousPlan ? cachedData.subjects : []).map(s => [planKey(s.subject), s]));
+  const subjectMap = new Map();
+  for (const row of studyPlan.subjects) {
+    const old = previous.get(planKey(row.subject));
+    subjectMap.set(row.subject, {
+      ...row, total: old?.total || 0, ects: old?.ects || '',
+      grades: old?.grades || [], absencesCount: old?.absencesCount || 0
+    });
   }
 
   let failedSubjectCount = 0;
@@ -2124,17 +2127,9 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
       }
     }
 
-    let matchedKey = null;
-    for (const key of subjectMap.keys()) {
-      if (key.toLowerCase() === opt.text.toLowerCase() ||
-          key.toLowerCase().replace(/\s+/g, '') === opt.text.toLowerCase().replace(/\s+/g, '')) {
-        matchedKey = key;
-        break;
-      }
-    }
-
-    const targetKey = matchedKey || opt.text;
-    const existing = subjectMap.get(targetKey) || {};
+    const targetKey = opt.subject;
+    const existing = subjectMap.get(targetKey);
+    if (!existing) return;
     subjectMap.set(targetKey, {
       subject: targetKey,
       teacher: teacher || existing.teacher || "—",
@@ -2152,6 +2147,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
   try {
     countFetch();
     const n7Res = await fetch(n7Url, {
+      redirect: "manual",
       headers: {
         "Referer": currentUrl,
         "User-Agent": 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
@@ -2180,12 +2176,15 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
     const surnameClean = String(user_name).trim().split(/\s+/)[0];
     const escSurname = surnameClean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+    const allowed = matchPlanOptions(options, studyPlan);
+    if (!options.length) failedSubjectCount++;
+
     // Parse the already-selected discipline directly from n7Html (saves 1 subrequest per user!)
     let preParsedValue = null;
     const selOptMatch = (prtSelect || '').match(/<option\b[^>]*value=["\x27]([^"\x27]*)["\x27][^>]*\bselected\b[^>]*>([\s\S]*?)<\/option>/i)
       || (prtSelect || '').match(/<option\b[^>]*\bselected\b[^>]*value=["\x27]([^"\x27]*)["\x27][^>]*>([\s\S]*?)<\/option>/i);
-    if (selOptMatch && selOptMatch[1] && selOptMatch[1] !== "-1" && (n7Html.includes('id="mMarksStudent"') || n7Html.includes('id="mMarks"'))) {
-      const preOpt = { value: selOptMatch[1], text: stripTags(selOptMatch[2]) };
+    const preOpt = allowed.find(opt => opt.value === selOptMatch?.[1]);
+    if (preOpt && (n7Html.includes('id="mMarksStudent"') || n7Html.includes('id="mMarks"'))) {
       const parsedPre = parseSubjectMarksHtml(n7Html, preOpt.text, escSurname);
       if (parsedPre.matched) {
         applyParsedSubject(preOpt, parsedPre);
@@ -2193,28 +2192,10 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
       }
     }
 
-    // Prioritize active semester disciplines from study plan/cache to minimize subrequests & latency
-    let optionsToFetch = [];
-    if (subjectMap.size > 0) {
-      const planSubjNames = [...subjectMap.keys()].map(k => k.toLowerCase().replace(/[^a-zа-яіїєґ0-9]/gi, ''));
-      optionsToFetch = options.filter(opt => {
-        const normOpt = opt.text.toLowerCase().replace(/[^a-zа-яіїєґ0-9]/gi, '');
-        return planSubjNames.some(p => normOpt.includes(p) || p.includes(normOpt));
-      });
-    }
-    if (optionsToFetch.length === 0) {
-      optionsToFetch = options.slice(0, lightMode ? 10 : 12);
-    }
-    if (preParsedValue) {
-      optionsToFetch = optionsToFetch.filter(opt => opt.value !== preParsedValue);
-    }
-    const maxFetch = lightMode ? 10 : 12;
-    if (optionsToFetch.length > maxFetch) {
-      optionsToFetch = optionsToFetch.slice(0, maxFetch);
-    }
+    const optionsToFetch = allowed.filter(opt => opt.value !== preParsedValue);
 
     const n7PostUrl = `https://dekanat.lnu.edu.ua/cgi-bin/classman.cgi?sesID=${sesID}`;
-    const BATCH_SIZE = 10;
+    const BATCH_SIZE = 4;
 
     for (let i = 0; i < optionsToFetch.length; i += BATCH_SIZE) {
       const batch = optionsToFetch.slice(i, i + BATCH_SIZE);
@@ -2234,6 +2215,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
         try {
           countFetch();
           const res = await fetch(n7PostUrl, {
+            redirect: "manual",
             method: "POST",
             headers: {
               "Content-Type": "application/x-www-form-urlencoded",
@@ -2247,7 +2229,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
           if (!res.ok) return { opt, html: null, failed: true };
           const buf = await res.arrayBuffer();
           const html = win1251Decoder.decode(buf);
-          return { opt, html, failed: false };
+          return { opt, html, failed: /Access violation|Internal Application Error/i.test(html) };
         } catch (e) {
           return { opt, html: null, failed: true };
         }
@@ -2305,6 +2287,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
     average,
     weightedAverage,
     totalAbsences,
+    studyPlan,
     absencesVersion: 2,
     partialFetch: failedSubjectCount > 0
   };
@@ -2353,7 +2336,10 @@ function getGradesFingerprint(data) {
     const gList = (s.grades || []).map(g => `${g.category || ''}:${g.date || ''}:${g.value || ''}`).join(',');
     list.push(`${sName}(${sTotal})=[${gList}]`);
   }
-  return `${abs}|${avg}|${list.join(';')}`;
+  // Repeated manual refreshes on the same day should not cost a KV write each.
+  const plan = data.studyPlan;
+  const revision = plan ? [plan.year, plan.semester, Math.floor(plan.checkedAt / 86400000), plan.subjects] : null;
+  return `${JSON.stringify(revision)}|${abs}|${avg}|${list.join(';')}`;
 }
 
 function parseGradeDate(dateStr) {
@@ -2603,8 +2589,10 @@ async function sendWebPushNotification(env, subscription, payload, subKeys = [])
     }
 
     const res = await fetch(subscription.endpoint, {
+      redirect: "manual",
       method: 'POST',
       headers,
+      signal: AbortSignal.timeout(10000),
       body: bodyBytes
     });
 
@@ -2945,7 +2933,7 @@ async function notifyTelegramNewGrade(env, tgChatId, newGradeInfo) {
     htmlText =
       `🔔 <b>Тестове сповіщення від додатку «Розклад ФЕП»!</b>\n\n` +
       `✅ Система сповіщень успішно активна та перевірена.\n` +
-      `⏱ Фонове оновлення працює щогодини у навчальний час.\n\n` +
+      `⏱ Вдень орієнтовний інтервал перевірки — 20 хвилин.\n\n` +
       `🎓 <b>Зразок сповіщення про оцінку:</b>\n` +
       `📖 <b>Предмет:</b> Фізика напівпровідників\n` +
       `👨‍🏫 <b>Викладач:</b> проф. Корж\n` +
@@ -2983,7 +2971,9 @@ async function notifyTelegramNewGrade(env, tgChatId, newGradeInfo) {
     try {
       subrequestsUsed++;
       const tgRes = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
+        redirect: "manual",
         method: "POST",
+        signal: AbortSignal.timeout(10000),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           chat_id: tgChatId,
@@ -3005,7 +2995,7 @@ async function notifyTelegramNewGrade(env, tgChatId, newGradeInfo) {
   }
 
   // 5. Send Web Push to iPhone / PWA
-  if (env.PREFS_KV) {
+  if (env.PREFS_KV && !newGradeInfo.skipPush) {
     try {
       let rawSub = await globalSafeKvGet(env.PREFS_KV, `push_sub:${tgChatId}`);
       if (!rawSub) {
@@ -3042,8 +3032,8 @@ async function notifyTelegramNewGrade(env, tgChatId, newGradeInfo) {
     }
   }
 
-  // 6. Commit RAM dedupe ONLY if at least one channel succeeded (persistent dedupe lives in dekanat_known_grades:<uid>)
-  const delivered = Boolean(tgDelivered || pushDelivered);
+  // A successful Web Push must not suppress a Telegram retry.
+  const delivered = env.BOT_TOKEN ? tgDelivered : pushDelivered;
   if (!newGradeInfo.isTest && delivered) {
     memorySentNotifs.add(memNotifKey);
     if (memorySentNotifs.size > 2000) {
@@ -3052,7 +3042,7 @@ async function notifyTelegramNewGrade(env, tgChatId, newGradeInfo) {
     }
   }
 
-  return { delivered, disabled: false, permanentFailure, alreadySent: false, subrequestsUsed };
+  return { delivered, pushDelivered, disabled: false, permanentFailure, alreadySent: false, subrequestsUsed };
 }
 
 async function handleDekanatRoutes(request, env, ctx) {
@@ -3125,11 +3115,12 @@ async function handleDekanatRoutes(request, env, ctx) {
     }
 
     let cached = sUid ? memoryDekanatCache.get(sUid) : null;
-    if (!cached && kv && userId && !checkKvBlocked()) {
+    if ((!cached || forceRefresh) && kv && userId && !checkKvBlocked()) {
       try {
         const rawCache = await globalSafeKvGet(kv, `dekanat_cache:${userId}`);
         if (rawCache) {
-          cached = JSON.parse(rawCache);
+          const stored = JSON.parse(rawCache);
+          if (!cached || stored?.ts >= cached.ts) cached = stored;
           if (cached && sUid) memoryDekanatCache.set(sUid, cached);
         }
       } catch {}
@@ -3163,9 +3154,15 @@ async function handleDekanatRoutes(request, env, ctx) {
 
     const dekanatToken = await signDekanatToken(sUid || 'local', user_name, env);
 
-    // Cache TTL: 15 minutes if not forceRefresh and absencesVersion is 2
+    // Never serve a legacy journal-derived list or a previous semester.
+    if (!currentPlan(cached?.data)) cached = null;
+    if (body.user_pwd && cached) {
+      const stored = memoryDekanatCreds.get(sUid) ||
+        (await decryptDekanatCreds(await globalSafeKvGet(kv, `dekanat_creds:${sUid}`), env))?.creds;
+      if (stored?.user_name !== user_name || stored?.user_pwd !== user_pwd) cached = null;
+    }
     const CACHE_TTL_MS = 15 * 60 * 1000;
-    if (!forceRefresh && cached && cached.data && cached.data.absencesVersion === 2 && (Date.now() - (cached.ts || 0) < CACHE_TTL_MS)) {
+    if (!body.user_pwd && !forceRefresh && cached && cached.data && cached.data.absencesVersion === 2 && (Date.now() - (cached.ts || 0) < CACHE_TTL_MS)) {
       return json({
         ok: true,
         data: cached.data,
@@ -3176,7 +3173,10 @@ async function handleDekanatRoutes(request, env, ctx) {
     }
 
     try {
-      const freshData = await fetchDekanatGrades(user_name, user_pwd);
+      const subreqCounter = { count: 0 };
+      const freshData = await fetchDekanatGrades(user_name, user_pwd, {
+        subreqCounter, cachedData: cached?.data, refreshPlan: Boolean(forceRefresh)
+      });
 
       // Persist encrypted credentials only if missing, unencrypted, or actually changed (saves KV writes on cold starts!)
       if (body?.user_pwd && kv && userId && !checkKvBlocked()) {
@@ -3208,62 +3208,17 @@ async function handleDekanatRoutes(request, env, ctx) {
         }
       }
 
-      const cachedFp = cached?.data ? getGradesFingerprint(cached.data) : null;
-      const freshFp = getGradesFingerprint(freshData);
-      const hasChanged = !cachedFp || cachedFp !== freshFp;
-      let knownKeysChanged = false;
-
-      // Check for new grades with persistent known keys & delivery-confirmed dedupe
-      if (userId && env.BOT_TOKEN && Array.isArray(freshData.subjects)) {
-        const knownKeysSet = await getUserKnownGradeKeys(kv, userId);
-
-        if (Array.isArray(clientKnownKeys)) {
-          for (const k of clientKnownKeys) knownKeysSet.add(k);
-        }
-
-        if (cached && cached.data && Array.isArray(cached.data.subjects)) {
-          for (const k of collectAllGradeKeys(cached.data.subjects)) {
-            knownKeysSet.add(k);
+      if (userId) {
+        const result = await syncGradeNotifications(env, userId, cached, freshData, subreqCounter,
+          Array.isArray(clientKnownKeys) ? clientKnownKeys : []);
+        if (result.pendingCount && result.added && env.GRADE_CHECKS) {
+          // Manual refreshes need the same early retry as scheduled checks.
+          try {
+            await env.GRADE_CHECKS.send({ keys: [`dekanat_creds:${userId}`] }, { delaySeconds: 120 });
+          } catch {
+            console.warn('[grades] retry deferred to the next scheduled check');
           }
         }
-
-        const isFirstSync = (knownKeysSet.size === 0);
-
-        if (!isFirstSync) {
-          const newGrades = findNewGrades(cached?.data?.subjects, freshData.subjects, knownKeysSet, 180);
-          if (newGrades.length > 0) {
-            for (const ng of newGrades) {
-              const gk = ng.gradeKey || makeGradeKey(ng.subject, ng.category, ng.date, ng.value, ng.occurrence || 1);
-              const notifRes = await notifyTelegramNewGrade(env, userId, ng);
-              if (notifRes?.delivered || notifRes?.disabled || notifRes?.permanentFailure || notifRes?.alreadySent) {
-                if (!knownKeysSet.has(gk)) {
-                  knownKeysSet.add(gk);
-                  knownKeysChanged = true;
-                }
-              }
-            }
-          }
-        } else {
-          for (const k of collectAllGradeKeys(freshData.subjects)) {
-            knownKeysSet.add(k);
-          }
-          knownKeysChanged = true;
-        }
-
-        if ((knownKeysChanged || isFirstSync) && !freshData.partialFetch) {
-          await saveUserKnownGradeKeys(kv, userId, knownKeysSet);
-        } else if (knownKeysChanged) {
-          await saveUserKnownGradeKeys(kv, userId, knownKeysSet);
-        }
-      }
-
-      if (sUid) {
-        memoryDekanatCache.set(sUid, { ts: Date.now(), data: freshData });
-        if (!freshData.partialFetch) memoryDekanatLastChecked.set(sUid, Date.now());
-      }
-
-      if (((hasChanged && !freshData.partialFetch) || !cached) && kv && userId && !checkKvBlocked()) {
-        await globalSafeKvPut(kv, `dekanat_cache:${userId}`, JSON.stringify({ ts: Date.now(), data: freshData }));
       }
 
       return json({
@@ -5271,16 +5226,16 @@ export default {
 
       if (creds && creds.user_name && creds.user_pwd) {
         const mem = memoryDekanatCache.get(String(userId));
-        if (!force && mem?.data && (Date.now() - (mem.ts || 0) < 15 * 60 * 1000)) {
+        if (!force && currentPlan(mem?.data) && (Date.now() - (mem.ts || 0) < 15 * 60 * 1000)) {
           gradesData = mem.data;
         }
 
-        if (!gradesData && !force && KV && !checkKvBlocked()) {
+        if (!gradesData && KV && !checkKvBlocked()) {
           try {
             rawCache = await KV.get(cacheKey);
             if (rawCache) {
               const c = JSON.parse(rawCache);
-              if (c?.data && (Date.now() - (c.ts || 0) < 15 * 60 * 1000)) {
+              if (!force && currentPlan(c?.data) && (Date.now() - (c.ts || 0) < 15 * 60 * 1000)) {
                 gradesData = c.data;
                 memoryDekanatCache.set(String(userId), c);
               }
@@ -5290,22 +5245,19 @@ export default {
 
         if (!gradesData) {
           try {
-            gradesData = await fetchDekanatGrades(creds.user_name, creds.user_pwd);
-            memoryDekanatCache.set(String(userId), { ts: Date.now(), data: gradesData });
-            if (KV && gradesData && !checkKvBlocked()) {
-              const cachedFp = rawCache ? getGradesFingerprint(JSON.parse(rawCache)?.data) : '';
-              const freshFp = getGradesFingerprint(gradesData);
-              if (!rawCache || cachedFp !== freshFp) {
-                await safeKvPut(cacheKey, JSON.stringify({ ts: Date.now(), data: gradesData }));
-              }
-            }
+            const previous = rawCache ? JSON.parse(rawCache) : mem;
+            const subreqCounter = { count: 0 };
+            gradesData = await fetchDekanatGrades(creds.user_name, creds.user_pwd, {
+              subreqCounter, cachedData: previous?.data, refreshPlan: force
+            });
+            await syncGradeNotifications(env, userId, previous, gradesData, subreqCounter);
           } catch (err) {
             if (KV) {
               try {
                 const rawCache = await KV.get(cacheKey);
                 if (rawCache) {
                   const c = JSON.parse(rawCache);
-                  if (c?.data) gradesData = c.data;
+                  if (currentPlan(c?.data)) gradesData = c.data;
                 }
               } catch {}
             }
@@ -5318,7 +5270,7 @@ export default {
           const rawCache = await KV.get(cacheKey);
           if (rawCache) {
             const c = JSON.parse(rawCache);
-            if (c?.data) gradesData = c.data;
+            if (currentPlan(c?.data)) gradesData = c.data;
           }
         } catch {}
       }
@@ -7677,13 +7629,117 @@ if (data === "link:site") {
   async scheduled(event, env, ctx) {
     const now = Date.now();
     memoryCronLastRun = { ts: now, cron: event?.cron || '' };
-    if (env?.PREFS_KV && !checkKvBlocked() && (now - memoryCronLastRunKvTs) > 3 * 3600 * 1000) {
-      memoryCronLastRunKvTs = now;
+    const minute = Math.floor((event.scheduledTime || now) / 60000);
+    if (env?.PREFS_KV && !checkKvBlocked() && minute % 180 === 0) {
       await globalSafeKvPut(env.PREFS_KV, 'cron_last_run', JSON.stringify(memoryCronLastRun));
     }
-    return await runDekanatAutoCheck(env, ctx, { force: false });
+    return dispatchGradeChecks(env, event.scheduledTime || now);
+  },
+
+  async queue(batch, env, ctx) {
+    // max_batch_size=1 gives each pair its own external request budget.
+    for (const message of batch.messages) {
+      const keys = message.body.keys;
+      const result = await runDekanatAutoCheck(env, ctx, {
+        keys, skipMs: 0, reverse: message.attempts > 1
+      });
+      const failed = !result.ok || result.users?.some(u =>
+        u.partialFetch || u.pendingCount || u.skipped === 'subrequest_budget' ||
+        (u.error && u.error !== 'AUTH_INVALID_CREDENTIALS'));
+      if (failed) {
+        console.warn('[grades] retry requested', {
+          attempt: message.attempts, checked: result.checkedCount, requests: result.subrequestsUsed
+        });
+        message.retry({ delaySeconds: 120 });
+      } else {
+        message.ack();
+      }
+    }
   },
 };
+
+// Stable minute buckets. Two complete night rounds start at 01:00 and 04:30 Kyiv.
+function gradeSlot({hour, minute}) {
+  if (hour < 1 || hour >= 8) return minute % 20;
+  const offset = ((hour - 1) * 60 + minute) % 210;
+  return offset < 200 && offset % 10 === 0 ? offset / 10 : null;
+}
+
+async function dispatchGradeChecks(env, scheduledTime) {
+  const slot = gradeSlot(getKyivDateParts(new Date(scheduledTime)));
+  if (slot === null) return;
+  if (checkKvBlocked()) throw new Error('KV blocked');
+  const keys = await getDekanatCredsKeyList(env.PREFS_KV);
+  const selected = keys.filter((_, index) => index % 20 === slot);
+  const jobs = [];
+  for (let i = 0; i < selected.length; i += 2) {
+    jobs.push({
+      body: { keys: selected.slice(i, i + 2) },
+      delaySeconds: Math.floor(60 * i / (2 * Math.ceil(selected.length / 2)))
+    });
+  }
+  if (jobs.length) await env.GRADE_CHECKS.sendBatch(jobs);
+}
+
+// Keep undelivered grades outside the public grades data, in the same KV record.
+// A refresh can show a grade immediately without acknowledging Telegram delivery.
+async function syncGradeNotifications(env, userId, cached, freshData, counter, clientKeys = []) {
+  const kv = env.PREFS_KV;
+  const known = await getUserKnownGradeKeys(kv, userId);
+  // A manual and scheduled fetch can finish in either order in the same isolate.
+  const latest = memoryDekanatCache.get(String(userId));
+  if (cached && latest?.ts > cached.ts && currentPlan(latest.data)) cached = latest;
+  const previous = cached?.data?.subjects;
+  const baseline = !Array.isArray(previous) && !known.size && !clientKeys.length;
+  const waiting = new Map((cached?.pending || []).map(g => [g.gradeKey, g]));
+  for (const key of clientKeys) if (!waiting.has(key)) known.add(key);
+  for (const key of collectAllGradeKeys(previous || [])) {
+    if (!waiting.has(key)) known.add(key);
+  }
+  const added = baseline ? [] : findNewGrades(previous, freshData.subjects, known, 180);
+  for (const grade of added) if (!waiting.has(grade.gradeKey)) waiting.set(grade.gradeKey, grade);
+
+  let deliveredAny = false;
+  let changed = false;
+  const active = new Set(freshData.subjects.map(s => s.subject));
+  for (const [key, grade] of waiting) {
+    if (known.has(key) || !active.has(grade.subject)) {
+      waiting.delete(key);
+      continue;
+    }
+    if (counter.count + 2 > GRADE_REQUEST_LIMIT) break;
+    const result = await notifyTelegramNewGrade(env, userId, grade);
+    counter.count += result.subrequestsUsed || 0;
+    if (result.delivered || result.disabled || result.permanentFailure || result.alreadySent) {
+      known.add(key);
+      waiting.delete(key);
+      changed = true;
+      deliveredAny ||= result.delivered;
+    } else {
+      if (result.pushDelivered) grade.skipPush = true;
+      break;
+    }
+  }
+  if (baseline && !freshData.partialFetch) {
+    for (const key of collectAllGradeKeys(freshData.subjects)) known.add(key);
+    changed = known.size > 0;
+  }
+  if (changed) await saveUserKnownGradeKeys(kv, userId, known);
+
+  const pending = [...waiting.values()];
+  const record = { ts: Date.now(), data: freshData, pending };
+  // Never replace the last complete snapshot with a failed fetch.
+  const persisted = freshData.partialFetch && cached ? { ...cached, pending } : record;
+  if (kv && (getGradesFingerprint(cached?.data) !== getGradesFingerprint(persisted.data) ||
+      JSON.stringify(cached?.pending || []) !== JSON.stringify(pending))) {
+    await globalSafeKvPut(kv, `dekanat_cache:${userId}`, JSON.stringify(persisted));
+  }
+  if (!freshData.partialFetch) {
+    memoryDekanatCache.set(String(userId), record);
+    memoryDekanatLastChecked.set(String(userId), record.ts);
+  }
+  return { added: added.length, deliveredAny, pendingCount: pending.length };
+}
 
 async function runDekanatAutoCheck(env, ctx, options = {}) {
   if (checkKvBlocked()) return { ok: false, reason: "KV blocked" };
@@ -7695,15 +7751,7 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
   const kyivHour = kp.hour;
   const isNight = kyivHour >= 1 && kyivHour < 8;
 
-  // 2-minute cron slot; at night (01:00–07:59 Kyiv) run only every 8 min (0 subrequests & 0 KV ops on skipped ticks)
-  const slot = Math.floor(Date.now() / (2 * 60 * 1000));
-  if (isNight && !options.force && slot % 4 !== 0) {
-    return { ok: true, skipped: 'night_throttle', kyivHour, isNight };
-  }
-
-  // Daytime: ~35 min skip window so 78 users are covered evenly every ~52 min (3 users / 2 min)
-  const defaultSkipMs = isNight ? (3 * 60 * 60 * 1000) : (35 * 60 * 1000);
-  const SKIP_IF_NEWER_MS = (options.skipMs !== undefined) ? options.skipMs : defaultSkipMs;
+  const SKIP_IF_NEWER_MS = options.skipMs ?? 15 * 60000;
 
   let checkedCount = 0;
   let newGradesTotal = 0;
@@ -7712,27 +7760,15 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
   let allKeyNames = [];
 
   try {
-    allKeyNames = await getDekanatCredsKeyList(kv, Boolean(options.force));
-    if (allKeyNames.length === 0) {
-      return { ok: true, checkedCount: 0, totalUsers: 0, subrequestsUsed: 0, users: [] };
-    }
-
-    // Fair deterministic round-robin with cycle shift (covers every user evenly even if total % STEP === 0)
-    const STEP = 3;
-    const effSlot = isNight ? Math.floor(slot / 4) : slot;
-    const total = allKeyNames.length;
-    const cycle = Math.floor((effSlot * STEP) / Math.max(1, total));
-    const selectedKeys = [];
-    for (let i = 0; i < Math.min(STEP, total); i++) {
-      const idx = ((effSlot * STEP) + i + cycle) % total;
-      const name = allKeyNames[idx];
-      if (!selectedKeys.includes(name)) selectedKeys.push(name);
-    }
-
+    allKeyNames = options.keys || await getDekanatCredsKeyList(kv, Boolean(options.force));
+    // The admin trigger runs one pair locally. Scheduled work comes from the queue.
+    const start = Math.floor(Date.now() / 60000) * 2;
+    const selectedKeys = options.keys ? [...options.keys] :
+      Array.from({ length: Math.min(2, allKeyNames.length) }, (_, i) => allKeyNames[(start + i) % allKeyNames.length]);
+    if (options.reverse) selectedKeys.reverse();
     for (const keyName of selectedKeys) {
-      // Strict subrequest budget guard: stay well below Cloudflare Free Tier 50-subrequest limit
-      if (checkedCount > 0 && subreqCounter.count > 26) {
-        userResults.push({ keyName, skipped: 'subrequest_budget' });
+      if (subreqCounter.count >= GRADE_REQUEST_LIMIT - 4) {
+        userResults.push({ skipped: 'subrequest_budget' });
         break;
       }
 
@@ -7746,7 +7782,7 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
           continue;
         }
 
-        const rawCreds = await globalSafeKvGet(kv, keyName);
+        const rawCreds = await kv.get(keyName);
         const dec = await decryptDekanatCreds(rawCreds, env);
         if (!dec?.creds) continue;
         const { user_name, user_pwd } = dec.creds;
@@ -7759,10 +7795,10 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
         }
 
         // Load cached grades
-        const rawCache = await globalSafeKvGet(kv, `dekanat_cache:${userId}`);
+        const rawCache = await kv.get(`dekanat_cache:${userId}`);
         const cached = rawCache ? JSON.parse(rawCache) : null;
 
-        if (!options.force && cached && cached.ts && (nowTs - cached.ts) < SKIP_IF_NEWER_MS) {
+        if (!options.force && currentPlan(cached?.data) && cached.ts && (nowTs - cached.ts) < SKIP_IF_NEWER_MS) {
           memoryDekanatLastChecked.set(sUid, cached.ts);
           userResults.push({ userId, user_name, skipped: 'recently_synced', ts: cached.ts });
           continue;
@@ -7771,8 +7807,7 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
         let freshData;
         try {
           freshData = await fetchDekanatGrades(user_name, user_pwd, {
-            lightMode: Boolean(cached?.data?.subjects?.length),
-            cachedData: cached?.data || null,
+            cachedData: currentPlan(cached?.data) ? cached.data : null,
             subreqCounter
           });
         } catch (fetchErr) {
@@ -7781,74 +7816,14 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
         }
 
         checkedCount++;
-        if (!freshData.partialFetch) {
-          memoryDekanatLastChecked.set(sUid, Date.now());
-        }
-
-        let hasNewGrades = false;
-        let deliveredAny = false;
-        let knownKeysChanged = false;
-
-        const cachedFp = cached?.data ? getGradesFingerprint(cached.data) : null;
-        const freshFp = getGradesFingerprint(freshData);
-
-        const knownKeysSet = await getUserKnownGradeKeys(kv, userId);
-        if (cached && cached.data && Array.isArray(cached.data.subjects)) {
-          for (const k of collectAllGradeKeys(cached.data.subjects)) {
-            knownKeysSet.add(k);
-          }
-        }
-
-        const isFirstSync = (knownKeysSet.size === 0);
-
-        if (!isFirstSync && Array.isArray(freshData.subjects)) {
-          const newGrades = findNewGrades(cached?.data?.subjects, freshData.subjects, knownKeysSet, 180);
-          if (newGrades.length > 0) {
-            hasNewGrades = true;
-            newGradesTotal += newGrades.length;
-            for (const ng of newGrades) {
-              ng.userName = user_name;
-              const gk = ng.gradeKey || makeGradeKey(ng.subject, ng.category, ng.date, ng.value, ng.occurrence || 1);
-              const notifRes = await notifyTelegramNewGrade(env, userId, ng);
-              subreqCounter.count += (notifRes?.subrequestsUsed || 0);
-              if (notifRes?.delivered) deliveredAny = true;
-              // ONLY mark known when delivered, disabled, permanently rejected, or already sent — retries on transient errors!
-              if (notifRes?.delivered || notifRes?.disabled || notifRes?.permanentFailure || notifRes?.alreadySent) {
-                if (!knownKeysSet.has(gk)) {
-                  knownKeysSet.add(gk);
-                  knownKeysChanged = true;
-                }
-              }
-            }
-          }
-        } else if (isFirstSync && !freshData.partialFetch) {
-          for (const k of collectAllGradeKeys(freshData.subjects)) {
-            knownKeysSet.add(k);
-          }
-          knownKeysChanged = true;
-        }
-
-        const hasDataChanged = !cachedFp || cachedFp !== freshFp || hasNewGrades || isFirstSync;
-        const shouldSaveKv = (hasDataChanged && !freshData.partialFetch) || deliveredAny || (isFirstSync && !freshData.partialFetch);
-
-        if (shouldSaveKv && !checkKvBlocked()) {
-          if (knownKeysChanged || isFirstSync) {
-            await saveUserKnownGradeKeys(kv, userId, knownKeysSet);
-          }
-          if (!freshData.partialFetch) {
-            await globalSafeKvPut(kv, `dekanat_cache:${userId}`, JSON.stringify({ ts: Date.now(), data: freshData }));
-          }
-        }
-
-        if (!freshData.partialFetch) {
-          memoryDekanatCache.set(sUid, { ts: Date.now(), data: freshData });
-        }
-
+        const sync = await syncGradeNotifications(env, userId, cached, freshData, subreqCounter);
+        newGradesTotal += sync.added;
         userResults.push({
           userId,
           user_name,
-          hasNewGrades,
-          deliveredAny,
+          hasNewGrades: sync.added > 0,
+          deliveredAny: sync.deliveredAny,
+          pendingCount: sync.pendingCount,
           partialFetch: Boolean(freshData.partialFetch),
           totalAbsences: freshData.totalAbsences || 0,
           subjectsCount: (freshData.subjects || []).length
@@ -7865,7 +7840,7 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
   }
 
   return {
-    ok: true,
+    ok: !checkKvBlocked(),
     kyivHour,
     isNight,
     totalUsers: allKeyNames.length,

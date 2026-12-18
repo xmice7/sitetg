@@ -10359,9 +10359,25 @@ function initDekanatGrades() {
         }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     } catch(e) {}
 
+    // Ignore pre-migration caches and roll over on the same Kyiv dates as the Worker.
+    function readPlanGrades() {
+        const data = JSON.parse(localStorage.getItem('dekanat_grades_cache') || 'null');
+        const plan = data?.studyPlan;
+        if (!plan?.subjects?.length || plan.subjects.length !== data.subjects?.length ||
+            !plan.subjects.every((row, i) => row.subject === data.subjects[i]?.subject)) return null;
+        const parts = new Intl.DateTimeFormat('en-GB', {
+            timeZone: 'Europe/Kyiv', year: 'numeric', month: 'numeric', day: 'numeric'
+        }).formatToParts(new Date());
+        const part = type => Number(parts.find(p => p.type === type).value);
+        const month = part('month');
+        const year = part('year') - (month < 9 ? 1 : 0);
+        const semester = month >= 9 || month === 1 || (month === 2 && part('day') < 8) ? 1 : 2;
+        return plan.year === year && plan.semester === semester ? data : null;
+    }
+
     function updateCardPreview() {
         try {
-            const cached = JSON.parse(localStorage.getItem('dekanat_grades_cache') || 'null');
+            const cached = readPlanGrades();
             if (cached && cached.subjects && cached.subjects.length > 0) {
                 if (cardSubEl) {
                     const absCount = (typeof cached.totalAbsences === 'number')
@@ -10395,7 +10411,7 @@ function initDekanatGrades() {
         const _sName = localStorage.getItem('dekanat_user_name');
         const _sTok = localStorage.getItem('dekanat_auth_token');
         const _sPwd = localStorage.getItem('dekanat_user_pwd');
-        const _cached = JSON.parse(localStorage.getItem('dekanat_grades_cache') || 'null');
+        const _cached = readPlanGrades();
         const _lastSync = Number(localStorage.getItem('dekanat_last_sync') || '0');
         if (_sName && (_sTok || _sPwd) && _cached && _cached.subjects && _cached.absencesVersion === 2) {
             renderGradesData(_cached, false, _lastSync);
@@ -10544,7 +10560,7 @@ function initDekanatGrades() {
         let cached = null;
         let lastSync = 0;
         try {
-            cached = JSON.parse(localStorage.getItem('dekanat_grades_cache') || 'null');
+            cached = readPlanGrades();
             lastSync = Number(localStorage.getItem('dekanat_last_sync') || '0');
         } catch(e) {}
 
@@ -10559,7 +10575,21 @@ function initDekanatGrades() {
         }
     }
 
-    async function refreshGrades(forceRefresh = true) {
+    let activeGradesRefresh = null;
+    function refreshGrades(forceRefresh = true) {
+        if (activeGradesRefresh) {
+            // If an automatic cache read is running, follow it with one real refresh.
+            if (forceRefresh && !activeGradesRefresh.forced) {
+                return activeGradesRefresh.promise.then(() => refreshGrades(true));
+            }
+            return activeGradesRefresh.promise;
+        }
+        const promise = loadGrades(forceRefresh).finally(() => { activeGradesRefresh = null; });
+        activeGradesRefresh = { forced: forceRefresh, promise };
+        return promise;
+    }
+
+    async function loadGrades(forceRefresh) {
         const storedName = localStorage.getItem('dekanat_user_name');
         const storedTok = localStorage.getItem('dekanat_auth_token') || '';
         const storedPwd = localStorage.getItem('dekanat_user_pwd') || '';
@@ -10574,7 +10604,7 @@ function initDekanatGrades() {
 
         let clientKnownKeys = [];
         try {
-            const localCached = JSON.parse(localStorage.getItem('dekanat_grades_cache') || 'null');
+            const localCached = readPlanGrades();
             if (localCached && Array.isArray(localCached.subjects)) {
                 for (const s of localCached.subjects) {
                     const occMap = new Map();
@@ -10605,7 +10635,7 @@ function initDekanatGrades() {
                     ...auth,
                     userId,
                     forceRefresh,
-                    isManual: true,
+                    isManual: forceRefresh,
                     clientKnownKeys
                 })
             });
@@ -10631,7 +10661,9 @@ function initDekanatGrades() {
                 }
 
                 renderGradesData(json.data, !!json.offline, json.lastSync || Date.now());
-                if (forceRefresh) haptic('success');
+                if (forceRefresh && (json.offline || json.data.partialFetch)) {
+                    showGlobalToast('Не всі дані оновлено. Показано останні доступні оцінки.', '⚠️', 3500, 'warning');
+                } else if (forceRefresh) haptic('success');
             } else if (json.error === 'AUTH_INVALID_CREDENTIALS' || json.error === 'NO_CREDENTIALS' || json.error === 'AUTH_REQUIRED') {
                 haptic('error');
                 localStorage.removeItem('dekanat_auth_token');
@@ -10641,7 +10673,7 @@ function initDekanatGrades() {
                 }
                 showView('auth');
             } else {
-                const cached = JSON.parse(localStorage.getItem('dekanat_grades_cache') || 'null');
+                const cached = readPlanGrades();
                 if (cached) {
                     renderGradesData(cached, true, Number(localStorage.getItem('dekanat_last_sync') || '0'));
                 } else {
@@ -10651,7 +10683,7 @@ function initDekanatGrades() {
             }
         } catch(err) {
             if (refreshBtn) refreshBtn.classList.remove('spinning');
-            const cached = JSON.parse(localStorage.getItem('dekanat_grades_cache') || 'null');
+            const cached = readPlanGrades();
             if (cached) {
                 renderGradesData(cached, true, Number(localStorage.getItem('dekanat_last_sync') || '0'));
             } else {
