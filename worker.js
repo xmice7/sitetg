@@ -1899,7 +1899,9 @@ function parseStudyPlan(html, term) {
     if (section === 'electives' && parseInt(cells[2], 10) === term.semester) {
       electives.push({ subject: cells[1], teacher: cells[6], credits: cells[3] });
     } else if (section === term.semester) {
-      rows.push({ subject: cells[1], teacher: cells[11], credits: cells[2] });
+      // The plan distinguishes course work (КР) from a control assignment (Кр).
+      const coursework = /(?:^|[,;/+])КР(?:$|[,;/+])/.test((cells[8] || '').replace(/[.\s]/g, ''));
+      rows.push({ subject: cells[1], teacher: cells[11], credits: cells[2], coursework });
     }
   }
   const subjects = [], keys = new Set();
@@ -1921,7 +1923,25 @@ function parseStudyPlan(html, term) {
   }
   if (!completed || !rows.length || !subjects.length) return null;
   for (const elective of electives.slice(index)) add(elective);
-  return { ...term, checkedAt: Date.now(), subjects };
+  // The journal uses a separate generic entry. The parent already carries its ECTS.
+  const courses = rows.filter(row => row.coursework);
+  if (courses.length && !subjects.some(s => /^курсова\s+робота(?:$|[\s(:-])/iu.test(s.subject))) {
+    add({ subject: 'Курсова робота', teacher: courses.length === 1 ? courses[0].teacher : null });
+  }
+  return { ...term, version: 2, checkedAt: Date.now(), subjects };
+}
+
+function parseCourseworkScore(html) {
+  const matches = [];
+  for (const row of html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/gi)) {
+    const cells = Array.from(row[1].matchAll(/<td\b[^>]*>([\s\S]*?)<\/td\s*>/gi), m => stripTags(m[1]));
+    const index = cells.findIndex(name => planKey(name) === 'курсоваробота');
+    if (index < 0) continue;
+    const mark = (cells[index + 2] || '').match(/^(\d{1,3}(?:[.,]\d+)?)\s*(?:\/|$)/);
+    matches.push(mark ? Number(mark[1].replace(',', '.')) : null);
+  }
+  // Without an unambiguous semester, never assign a prior year's grade.
+  return matches.length === 1 && matches[0] > 0 && matches[0] <= 100 ? matches[0] : null;
 }
 
 function matchPlanOptions(options, plan) {
@@ -2051,7 +2071,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
   const targetHlf = term.semester === 1 ? "0" : "1";
   const previousPlan = currentPlan(cachedData, term);
   let studyPlan = previousPlan;
-  if (!previousPlan || options.refreshPlan || Date.now() - previousPlan.checkedAt >= 86400000) {
+  if (previousPlan?.version !== 2 || options.refreshPlan || Date.now() - previousPlan.checkedAt >= 86400000) {
     try {
       const allLinks = [...postHtml.matchAll(/<a\b[^>]*href=["\x27]([^"'\x27]+)["\x27][^>]*>([\s\S]*?)<\/a>/gi)];
       const planLink = allLinks.find(m => /індивідуальний\s*навчальний\s*план/i.test(m[2]));
@@ -2130,6 +2150,11 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
     const targetKey = opt.subject;
     const existing = subjectMap.get(targetKey);
     if (!existing) return;
+    if (targetKey === 'Курсова робота' && !grades.some(g => !g.isAbsence)) {
+      if (!total && existing.grades.some(g => g.fromSemester)) return;
+      if (total > 0) grades.push({ category: 'КР', categoryLabel: 'Курсова робота',
+        date: '', value: total, isAbsence: false });
+    }
     subjectMap.set(targetKey, {
       subject: targetKey,
       teacher: teacher || existing.teacher || "—",
@@ -2249,6 +2274,30 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
     }
   } else {
     failedSubjectCount++;
+  }
+
+  // Some students get only the final mark, with no current journal entries.
+  const course = subjectMap.get('Курсова робота');
+  if (course && n7Html && (!course.total || course.grades.some(g => g.fromSemester))) {
+    try {
+      countFetch();
+      const summary = await fetch(`${DEKANAT_CLASSMAN_URL}?n=6&typeView=4&action=20&idtype=0&sesID=${encodeURIComponent(sesID)}`, {
+        redirect: "manual",
+        headers: { Referer: n7Url, Cookie: jarToCookieHeader(cookieJar) },
+        signal: AbortSignal.timeout(6000)
+      });
+      if (!summary.ok) throw new Error('SEMESTER_SUMMARY_UNAVAILABLE');
+      const score = parseCourseworkScore(win1251Decoder.decode(await summary.arrayBuffer()));
+      if (score !== null) {
+        applyParsedSubject({ subject: course.subject }, {
+          matched: true, total: score, summaryAbsences: 0,
+          grades: [...course.grades.filter(g => g.isAbsence), { fromSemester: true, category: 'КР', categoryLabel: 'Курсова робота',
+            date: '', value: score, isAbsence: false }]
+        });
+      }
+    } catch {
+      failedSubjectCount++;
+    }
   }
 
   const subjects = [...subjectMap.values()];

@@ -25,6 +25,9 @@ function setup() {
       if (u.pathname.endsWith('html_doc.cgi')) {
         calls.push('plan');
         html = ctx.planHtml;
+      } else if (u.searchParams.get('n') === '6') {
+        calls.push('summary');
+        html = ctx.summary || '';
       } else if (u.searchParams.get('n') === '7') {
         html = '<select name="prt">' + options.map((name,i) =>
           '<option value="' + (i+1) + '"' + (!i ? ' selected' : '') + '>' + name + '</option>'
@@ -32,7 +35,7 @@ function setup() {
       } else if (init.method === 'POST' && !u.searchParams.has('n')) {
         const id = new URLSearchParams(init.body).get('prt');
         calls.push(options[Number(id)-1]);
-        html = '<table id="mMarksStudent">' + row('10.12.2026', 'Лаб', '5') + '</table>';
+        html = ctx.emptyCourse && options[Number(id)-1] === 'Курсова робота' ? 'empty' : '<table id="mMarksStudent">' + row('10.12.2026', 'Лаб', '5') + '</table>';
       }
       return new Response(html);
     }
@@ -121,4 +124,43 @@ test('browser ignores old lists and expires the semester at midnight in Kyiv', a
   assert.equal(read().subjects.length, 8);
   instant = '2027-02-07T22:00:00Z';
   assert.equal(read(), null);
+});
+
+function withCoursework(marker) {
+  return planHtml.replace(row(2, 'Бази даних', '4,5', 16, '', '', '', '', '', '', '', '—'),
+    row(2, 'Бази даних', '4,5', 16, '', '', '', '', marker, '', '', '—'));
+}
+
+test('coursework is a separate journal grade only in the marked term with no extra credits', async () => {
+  const api = setup();
+  api.planHtml = withCoursework('КР');
+  const result = await api.sync();
+  assert.deepEqual(api.calls, ['plan', ...first, 'Курсова робота']);
+  const course = result.subjects.at(-1);
+  assert.equal(course.subject, 'Курсова робота');
+  assert.equal(course.total, 5);
+  assert.equal(course.credits, null);
+  api.date = {year:2027, month:3, day:1};
+  assert.ok(!(await api.sync(result)).subjects.some(s => s.subject === course.subject));
+  api.date = {year:2026, month:12, day:19};
+  api.planHtml = withCoursework('Кр');
+  assert.equal((await api.sync()).subjects.length, 8);
+});
+
+test('coursework can use an unambiguous semester mark and never uses hours or duplicate rows', async () => {
+  const api = setup();
+  api.planHtml = withCoursework('КР');
+  api.emptyCourse = true;
+  api.summary = row('Курсова робота', 30, 'Семестрові бали');
+  const old = await api.sync();
+  assert.equal(old.subjects.at(-1).total, 0);
+  api.summary = row('Курсова робота', 30, '92 / A / 5');
+  const result = await api.sync(old);
+  assert.equal(result.subjects.at(-1).total, 92);
+  assert.equal(api.findNewGrades(old.subjects, result.subjects)[0].value,92);
+  api.summary = row('Курсова робота', 30, '94 / A / 5');
+  const updated = await api.sync(result);
+  assert.equal(updated.subjects.at(-1).total, 94);
+  assert.equal(updated.subjects.at(-1).grades.length,1);
+  assert.equal(api.parseCourseworkScore(api.summary + api.summary), null);
 });
