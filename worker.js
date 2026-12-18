@@ -839,6 +839,90 @@ const memoryDekanatCreds = new Map();  // userId -> { user_name, user_pwd }
 const memoryUserSyncCache = new Map(); // uid -> syncData
 const memoryUserCards = new Map();     // uid -> { id, name, username, group, ts }
 const memoryUsernameToUid = new Map(); // username -> uid
+const memoryDekanatLastChecked = new Map(); // userId -> ts
+let memoryCronLastRun = null;          // { ts, cron }
+let memoryCronLastRunKvTs = 0;         // last KV write timestamp for cron_last_run
+let memoryCredsIndex = null;           // { ts, keys: string[] }
+
+const CREDS_INDEX_KEY = 'dekanat_creds_index';
+const CREDS_INDEX_RAM_TTL_MS = 30 * 60 * 1000;
+const CREDS_INDEX_KV_TTL_MS = 6 * 3600 * 1000;
+
+async function getDekanatCredsKeyList(kv, forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && memoryCredsIndex && Array.isArray(memoryCredsIndex.keys) && (now - memoryCredsIndex.ts) < CREDS_INDEX_RAM_TTL_MS) {
+    return memoryCredsIndex.keys;
+  }
+  if (!kv || checkKvBlocked()) {
+    return memoryCredsIndex?.keys || [];
+  }
+  if (!forceRefresh) {
+    try {
+      const rawIdx = await globalSafeKvGet(kv, CREDS_INDEX_KEY);
+      if (rawIdx) {
+        const parsed = JSON.parse(rawIdx);
+        if (parsed && Array.isArray(parsed.keys) && (now - (parsed.ts || 0)) < CREDS_INDEX_KV_TTL_MS) {
+          memoryCredsIndex = parsed;
+          return parsed.keys;
+        }
+      }
+    } catch {}
+  }
+
+  // Paginated KV list (only executed every ~6h or on force refresh)
+  const keys = [];
+  let cursor;
+  try {
+    do {
+      const page = await kv.list({ prefix: 'dekanat_creds:', ...(cursor ? { cursor } : {}) });
+      for (const k of (page.keys || [])) {
+        if (k?.name) keys.push(k.name);
+      }
+      cursor = page.list_complete ? undefined : page.cursor;
+    } while (cursor);
+    keys.sort();
+    const indexObj = { ts: now, keys };
+    memoryCredsIndex = indexObj;
+    await globalSafeKvPut(kv, CREDS_INDEX_KEY, JSON.stringify(indexObj), { expirationTtl: 7 * 86400 });
+    return keys;
+  } catch (e) {
+    handleKvError(e, 'list', 'dekanat_creds:');
+    return memoryCredsIndex?.keys || [];
+  }
+}
+
+async function updateDekanatCredsIndex(kv, userId, action = 'add') {
+  if (!userId) return;
+  const keyName = `dekanat_creds:${userId}`;
+  try {
+    if (!memoryCredsIndex && kv && !checkKvBlocked()) {
+      const rawIdx = await globalSafeKvGet(kv, CREDS_INDEX_KEY);
+      if (rawIdx) {
+        const parsed = JSON.parse(rawIdx);
+        if (parsed && Array.isArray(parsed.keys)) {
+          memoryCredsIndex = parsed;
+        }
+      }
+    }
+    if (!memoryCredsIndex || !Array.isArray(memoryCredsIndex.keys)) return;
+
+    const set = new Set(memoryCredsIndex.keys);
+    const had = set.has(keyName);
+    if (action === 'add' && !had) {
+      set.add(keyName);
+    } else if (action === 'remove' && had) {
+      set.delete(keyName);
+    } else {
+      return; // No change -> skip KV write!
+    }
+
+    const updated = { ts: Date.now(), keys: Array.from(set).sort() };
+    memoryCredsIndex = updated;
+    if (kv && !checkKvBlocked()) {
+      await globalSafeKvPut(kv, CREDS_INDEX_KEY, JSON.stringify(updated), { expirationTtl: 7 * 86400 });
+    }
+  } catch {}
+}
 
 const DATE_RE = /^\d{2}\.\d{2}\.\d{4}$/;
 
@@ -971,8 +1055,9 @@ async function handleScheduleRoutes(request, env, ctx) {
           memoryScheduleCache.set(cacheKey, entryObj);
           memoryScheduleCache.set(fallbackKey, entryObj);
           if (kv && !checkKvBlocked()) {
+            const isBuiltInExam = Boolean(fresh.examSession?.active && fresh.examSession?.hasOfficialExams);
             const lastKvTime = cachedEntry?.ts || 0;
-            if (Date.now() - lastKvTime > 6 * 3600 * 1000) {
+            if (!isBuiltInExam && Date.now() - lastKvTime > 24 * 3600 * 1000) {
               const entry = JSON.stringify(entryObj);
               const saveTask = globalSafeKvPut(kv, cacheKey, entry, { expirationTtl: 1209600 });
               if (ctx?.waitUntil) ctx.waitUntil(saveTask); else await saveTask.catch(() => {});
@@ -1608,7 +1693,179 @@ function parseDekanatGrades(html, fallbackUserName = "") {
   };
 }
 
-async function fetchDekanatGrades(user_name, user_pwd) {
+function parseSubjectMarksHtml(html, optText, escSurname) {
+  let teacher = "";
+  let grades = [];
+  let total = 0;
+  let summaryAbsences = 0;
+
+  // Check format 1: new Dekanat v5.4 student-view (#mMarksStudent)
+  if (html.includes('id="mMarksStudent"')) {
+    const totalMatch = html.match(/(?:Сума балів|Підсумковий бал)[^<]*:\s*<strong[^>]*>([\d.,]+)<\/strong>/i);
+    if (totalMatch) total = parseFloat(totalMatch[1].replace(',', '.'));
+
+    const absenceMatch = html.match(/(?:Пропусків всього|Пропусків невиправданих)[^<]*:\s*<strong[^>]*>(\d+)<\/strong>/i);
+    if (absenceMatch) summaryAbsences = parseInt(absenceMatch[1], 10);
+
+    const tableMatch = html.match(/<table\b[^>]*id=["\x27]mMarksStudent["\x27][\s\S]*?<\/table>/i);
+    if (tableMatch) {
+      const tbodyMatch = tableMatch[0].match(/<tbody[\s\S]*?<\/tbody>/i);
+      const tbodyHtml = tbodyMatch ? tbodyMatch[0] : tableMatch[0];
+      const rows = [...tbodyHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)];
+
+      for (let rIdx = 0; rIdx < rows.length; rIdx++) {
+        const rowHtml = rows[rIdx][1];
+        const cells = [...rowHtml.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map(c => stripTags(c[1]));
+        if (cells.length < 3) continue;
+
+        const date = cells[0] || '';
+        const cat = cells[1] || 'Лек';
+        const mark1 = cells[2] || '';
+        const mark2 = cells[3] || '';
+        const note = cells[4] || '';
+
+        for (const mVal of [mark1, mark2].filter(Boolean)) {
+          const isAbsence = /^(?:[нnНNhH]|[нnНNhH]\.|\.?[нnНNhH]|[нnНNhH][бbБB]?\/[нnНNhH]?[бbБBпpПP]?|[нnНNhH][бbБBпpПP]|не\s*був|не\s*була|п|пр)$/i.test(mVal) ||
+                            /пропуск|не\s*був|не\s*була/i.test(mVal);
+          const numVal = parseFloat(mVal.replace(',', '.'));
+
+          if (isAbsence) {
+            grades.push({
+              category: cat,
+              categoryLabel: GRADE_CATEGORIES[cat]?.label || cat,
+              date,
+              value: "Н",
+              isAbsence: true,
+              note: note || "Пропуск заняття"
+            });
+          } else if (!isNaN(numVal) && numVal > 0) {
+            grades.push({
+              category: cat,
+              categoryLabel: GRADE_CATEGORIES[cat]?.label || cat,
+              date,
+              value: numVal,
+              isAbsence: false,
+              note: note || GRADE_CATEGORIES[cat]?.label || ""
+            });
+          }
+        }
+      }
+    }
+    return { matched: true, teacher, grades, total, summaryAbsences };
+  }
+
+  // Check format 2: legacy group-matrix view (#mMarks)
+  if (html.includes('id="mMarks"')) {
+    const rowMatch = html.match(new RegExp('<tr[^>]*data-fst=["\x27][^"\x27]*' + escSurname + '[\\s\\S]*?</tr>', 'i'))
+                     || html.match(new RegExp('<tr[^>]*>[\\s\\S]*?' + escSurname + '[\\s\\S]*?</tr>', 'i'));
+    if (!rowMatch) return { matched: false };
+
+    const rowHtml = rowMatch[0];
+
+    const theadMatch = html.match(/<thead[\s\S]*?<\/thead>/i);
+    const theadHtml = theadMatch ? theadMatch[0] : "";
+    const trMatches = [...theadHtml.matchAll(/<tr[\s\S]*?<\/tr>/gi)];
+
+    const dateHeaders = [];
+    if (trMatches.length >= 1) {
+      const r0 = trMatches[0][0];
+      const thCols = [...r0.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/gi)];
+      for (let thIdx = 0; thIdx < thCols.length; thIdx++) {
+        const th = thCols[thIdx];
+        const hth = (th[0].match(/data-hth=["\x27]([^"\x27]*)["\x27]/i) || [])[1] || "";
+        const title = (th[0].match(/title=["\x27]([^"\x27]*)["\x27]/i) || [])[1] || "";
+        if (!teacher && (title || hth)) {
+          teacher = title || hth.split(',')[0].trim();
+        }
+        const text = stripTags(th[1]);
+        const dateMatch = text.match(/(\d{2}\.\d{2}(?:\.\d{4})?)/);
+        if (dateMatch) {
+          dateHeaders.push({ date: dateMatch[1], hth, title });
+        }
+      }
+    }
+
+    const catList = [];
+    if (trMatches.length >= 3) {
+      const r2 = trMatches[2][0];
+      const thCols = [...r2.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/gi)];
+      for (const th of thCols) {
+        const text = stripTags(th[1]);
+        if (text && !text.includes("ПТК") && !text.includes("Підсум") && !text.includes("Всього") && !text.includes("Невиправд")) {
+          catList.push(text);
+        }
+      }
+    }
+
+    const tdCells = [...rowHtml.matchAll(/<td\b([^>]*)>([\s\S]*?)<\/td>/gi)];
+    const seenAbsenceItemIdx = new Set();
+    const seenGradeItemIdx = new Set();
+
+    for (let cellIdx = 0; cellIdx < tdCells.length; cellIdx++) {
+      const td = tdCells[cellIdx];
+      const attrs = td[1];
+      const content = stripTags(td[2]).trim();
+
+      if (attrs.includes("f f2") || (attrs.includes("f2") && !attrs.includes("f1"))) {
+        const num = parseInt(content, 10);
+        if (!isNaN(num) && num > summaryAbsences) summaryAbsences = num;
+      }
+
+      if (attrs.includes("f f1")) {
+        const num = parseFloat(content.replace(',', '.'));
+        if (!isNaN(num) && num > total) total = num;
+      } else if (attrs.includes("data-history") || attrs.includes("data-item")) {
+        const itemIdx = parseInt((attrs.match(/data-item=["\x27](\d+)["\x27]/i) || [])[1] || "0", 10);
+        const numVal = parseFloat(content.replace(',', '.'));
+        const date = dateHeaders[itemIdx - 1]?.date || "";
+        const cat = catList[itemIdx - 1] || "Лаб";
+        const note = dateHeaders[itemIdx - 1]?.title || "";
+
+        const isAbsence = /^(?:[нnНNhH]|[нnНNhH]\.|\.?[нnНNhH]|[нnНNhH][бbБB]?\/[нnНNhH]?[бbБBпpПP]?|[нnНNhH][бbБBпpПP]|не\s*був|не\s*була|п|пр)$/i.test(content) ||
+                          /пропуск|не\s*був|не\s*була/i.test(content) ||
+                          /пропуск|не\s*був|propusk|\bnb\b/i.test(attrs);
+
+        if (isAbsence) {
+          if (!seenAbsenceItemIdx.has(itemIdx)) {
+            seenAbsenceItemIdx.add(itemIdx);
+            grades.push({
+              category: cat,
+              categoryLabel: GRADE_CATEGORIES[cat]?.label || (cat === "Лек" ? "Контроль на лекції" : (cat === "Лаб" ? "Лабораторні роб." : "Практич./Семін. зан.")),
+              date,
+              value: "Н",
+              isAbsence: true,
+              note: note || "Пропуск заняття"
+            });
+          }
+        } else if (!isNaN(numVal) && numVal > 0) {
+          const gradeKey = `${itemIdx}_${numVal}_${date}`;
+          if (!seenGradeItemIdx.has(gradeKey)) {
+            seenGradeItemIdx.add(gradeKey);
+            grades.push({
+              category: cat,
+              categoryLabel: GRADE_CATEGORIES[cat]?.label || (cat === "Лек" ? "Контроль на лекції" : (cat === "Лаб" ? "Лабораторні роб." : "Практич./Семін. зан.")),
+              date,
+              value: numVal,
+              isAbsence: false,
+              note
+            });
+          }
+        }
+      }
+    }
+    return { matched: true, teacher, grades, total, summaryAbsences };
+  }
+
+  return { matched: false };
+}
+
+async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
+  const lightMode = Boolean(options?.lightMode);
+  const cachedData = options?.cachedData || null;
+  const subreqCounter = options?.subreqCounter || null;
+  const countFetch = () => { if (subreqCounter) subreqCounter.count++; };
+
+  countFetch();
   const initRes = await fetch(`${DEKANAT_CLASSMAN_URL}?n=999`, {
     headers: {
       'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1'
@@ -1638,6 +1895,7 @@ async function fetchDekanatGrades(user_name, user_pwd) {
     butsubm: "Увійти"
   });
 
+  countFetch();
   let postRes = await fetch(actionUrl, {
     method: "POST",
     headers: {
@@ -1664,6 +1922,7 @@ async function fetchDekanatGrades(user_name, user_pwd) {
     if (!loc) break;
     currentUrl = loc.startsWith("http") ? loc : "https://dekanat.lnu.edu.ua/cgi-bin/" + loc.replace("./", "").replace(/&amp;/g, "&");
 
+    countFetch();
     postRes = await fetch(currentUrl, {
       headers: {
         "Referer": actionUrl,
@@ -1697,38 +1956,66 @@ async function fetchDekanatGrades(user_name, user_pwd) {
   // Student dossier & info from home page
   const studentName = extractStudentName(postHtml, user_name);
   const homeDossier = extractStudentDossier(postHtml, "", user_name);
-  let grp = homeDossier.group || "";
+  if (cachedData?.dossier) {
+    for (const [k, v] of Object.entries(cachedData.dossier)) {
+      if (!homeDossier[k] && v) homeDossier[k] = v;
+    }
+  }
+  let grp = homeDossier.group || cachedData?.group || "";
   let curCourse = homeDossier.course || "";
 
   const subjectMap = new Map();
+  const hasCachedSubjects = Boolean(lightMode && Array.isArray(cachedData?.subjects) && cachedData.subjects.length > 0);
+  if (hasCachedSubjects) {
+    for (const s of cachedData.subjects) {
+      if (!s?.subject) continue;
+      subjectMap.set(s.subject, {
+        subject: s.subject,
+        teacher: s.teacher || "—",
+        credits: s.credits || null,
+        total: s.total || 0,
+        ects: s.ects || "",
+        grades: Array.isArray(s.grades) ? s.grades.map(g => ({ ...g })) : [],
+        absencesCount: s.absencesCount || 0
+      });
+    }
+  }
 
-  // 1. Fetch and parse Individual Study Plan (Індивідуальний навчальний план)
+  const kpNow = getKyivDateParts();
+  const isFirstSem = (kpNow.month >= 9 || kpNow.month === 1 || (kpNow.month === 2 && kpNow.day < 8));
+  const targetSem = isFirstSem ? 1 : 2;
+  const targetHlf = isFirstSem ? "0" : "1";
+
+  // 1. Fetch and parse Individual Study Plan (skip in lightMode when cached subjects exist to save subrequests!)
   let planHtml = "";
-  try {
-    const allLinks = [...postHtml.matchAll(/<a\b[^>]*href=["\x27]([^"'\x27]+)["\x27][^>]*>([\s\S]*?)<\/a>/gi)];
-    const planLink = allLinks.find(m => /індивідуальний\s*навчальний\s*план/i.test(m[2]));
-    let planUrl = planLink
-      ? planLink[1].replace(/&amp;/g, '&')
-      : `html_doc.cgi?actions=140&varZv=1014&sesID=${sesID}`;
-    if (!planUrl.startsWith("http")) {
-      planUrl = "https://dekanat.lnu.edu.ua/cgi-bin/" + planUrl.replace("./", "");
-    }
-    const pRes = await fetch(planUrl, {
-      headers: {
-        "Referer": currentUrl,
-        "User-Agent": 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
-        ...(cookieJar.size ? { "Cookie": jarToCookieHeader(cookieJar) } : {})
-      },
-      signal: AbortSignal.timeout(6000)
-    });
-    if (pRes.ok) {
-      const pBuf = await pRes.arrayBuffer();
-      planHtml = win1251Decoder.decode(pBuf);
-    }
-  } catch (e) {}
+  if (!hasCachedSubjects) {
+    try {
+      const allLinks = [...postHtml.matchAll(/<a\b[^>]*href=["\x27]([^"'\x27]+)["\x27][^>]*>([\s\S]*?)<\/a>/gi)];
+      const planLink = allLinks.find(m => /індивідуальний\s*навчальний\s*план/i.test(m[2]));
+      let planUrl = planLink
+        ? planLink[1].replace(/&amp;/g, '&')
+        : `html_doc.cgi?actions=140&varZv=1014&sesID=${sesID}`;
+      if (!planUrl.startsWith("http")) {
+        planUrl = "https://dekanat.lnu.edu.ua/cgi-bin/" + planUrl.replace("./", "");
+      }
+      countFetch();
+      const pRes = await fetch(planUrl, {
+        headers: {
+          "Referer": currentUrl,
+          "User-Agent": 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+          ...(cookieJar.size ? { "Cookie": jarToCookieHeader(cookieJar) } : {})
+        },
+        signal: AbortSignal.timeout(6000)
+      });
+      if (pRes.ok) {
+        const pBuf = await pRes.arrayBuffer();
+        planHtml = win1251Decoder.decode(pBuf);
+      }
+    } catch (e) {}
+  }
 
   if (planHtml) {
-    // Extract electives (ВИБІРКОВИЙ КОМПОНЕНТ)
+    // Extract electives (ВИБІРКОВИЙ КОМПОНЕНТ) as a list per semester so 2+ electives are preserved
     const electivesBySem = new Map();
     const electiveTableMatch = planHtml.match(/<table[^>]*>[\s\S]*?ВИБІРКОВИЙ\s*КОМПОНЕНТ[\s\S]*?<\/table>/i);
     if (electiveTableMatch) {
@@ -1740,16 +2027,14 @@ async function fetchDekanatGrades(user_name, user_pwd) {
           const sem = parseInt(cells[2], 10);
           const teacher = cells[6] || "";
           if (subj && !isNaN(sem)) {
-            electivesBySem.set(sem, { subject: subj, teacher });
+            if (!electivesBySem.has(sem)) electivesBySem.set(sem, []);
+            electivesBySem.get(sem).push({ subject: subj, teacher });
           }
         }
       }
     }
 
-    const currentMonth = new Date().getMonth() + 1;
-    const targetSem = (currentMonth >= 9 || currentMonth === 1) ? 1 : 2;
     let curSem = 0;
-
     const rows = [...planHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)];
     for (const r of rows) {
       const rText = stripTags(r[1]);
@@ -1782,7 +2067,8 @@ async function fetchDekanatGrades(user_name, user_pwd) {
 
         if (!isNaN(num) && subj) {
           if (/дисциплін[а-я]*\s*вільного\s*вибору/i.test(subj)) {
-            const elect = electivesBySem.get(curSem);
+            const electList = electivesBySem.get(curSem);
+            const elect = (electList && electList.length > 0) ? electList.shift() : null;
             if (elect) {
               subj = elect.subject;
               if (elect.teacher && (!teacher || teacher === "—")) teacher = elect.teacher;
@@ -1801,10 +2087,70 @@ async function fetchDekanatGrades(user_name, user_pwd) {
     }
   }
 
+  let failedSubjectCount = 0;
+  const applyParsedSubject = (opt, parsed) => {
+    if (!parsed || !parsed.matched) return;
+    const { teacher, grades, summaryAbsences } = parsed;
+    let total = parsed.total || 0;
+
+    const sumGrades = grades.reduce((acc, g) => (!g.isAbsence && typeof g.value === 'number') ? acc + g.value : acc, 0);
+    if (total === 0 && sumGrades > 0) {
+      total = Math.round(sumGrades * 10) / 10;
+    }
+
+    let ects = "";
+    if (total >= 90) ects = "A";
+    else if (total >= 81) ects = "B";
+    else if (total >= 71) ects = "C";
+    else if (total >= 61) ects = "D";
+    else if (total >= 51) ects = "E";
+    else if (total >= 35) ects = "FX";
+    else if (total > 0) ects = "F";
+
+    const calculatedAbsences = grades.filter(g => g.isAbsence || g.value === 'Н' || g.value === 'н').length;
+    const absencesCount = Math.max(calculatedAbsences, summaryAbsences);
+
+    if (summaryAbsences > calculatedAbsences) {
+      const diff = summaryAbsences - calculatedAbsences;
+      for (let k = 0; k < diff; k++) {
+        grades.push({
+          category: "Пропуск",
+          categoryLabel: "Невиправданий пропуск",
+          date: "",
+          value: "Н",
+          isAbsence: true,
+          note: "Пропуск заняття"
+        });
+      }
+    }
+
+    let matchedKey = null;
+    for (const key of subjectMap.keys()) {
+      if (key.toLowerCase() === opt.text.toLowerCase() ||
+          key.toLowerCase().replace(/\s+/g, '') === opt.text.toLowerCase().replace(/\s+/g, '')) {
+        matchedKey = key;
+        break;
+      }
+    }
+
+    const targetKey = matchedKey || opt.text;
+    const existing = subjectMap.get(targetKey) || {};
+    subjectMap.set(targetKey, {
+      subject: targetKey,
+      teacher: teacher || existing.teacher || "—",
+      credits: existing.credits || null,
+      total: total > 0 ? total : (existing.total || 0),
+      ects: ects || existing.ects || "",
+      grades,
+      absencesCount
+    });
+  };
+
   // 2. Fetch current semester disciplines and grades from n=7 (Поточна успішність)
   const n7Url = `https://dekanat.lnu.edu.ua/cgi-bin/classman.cgi?n=7${sesID ? '&sesID=' + sesID : ''}`;
   let n7Html = "";
   try {
+    countFetch();
     const n7Res = await fetch(n7Url, {
       headers: {
         "Referer": currentUrl,
@@ -1831,7 +2177,23 @@ async function fetchDekanatGrades(user_name, user_pwd) {
       .map(o => ({ value: o[1], text: stripTags(o[2]) }))
       .filter(o => o.value && o.value !== "-1");
 
-    // Prioritize active semester disciplines from study plan to minimize subrequests & latency
+    const surnameClean = String(user_name).trim().split(/\s+/)[0];
+    const escSurname = surnameClean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+    // Parse the already-selected discipline directly from n7Html (saves 1 subrequest per user!)
+    let preParsedValue = null;
+    const selOptMatch = (prtSelect || '').match(/<option\b[^>]*value=["\x27]([^"\x27]*)["\x27][^>]*\bselected\b[^>]*>([\s\S]*?)<\/option>/i)
+      || (prtSelect || '').match(/<option\b[^>]*\bselected\b[^>]*value=["\x27]([^"\x27]*)["\x27][^>]*>([\s\S]*?)<\/option>/i);
+    if (selOptMatch && selOptMatch[1] && selOptMatch[1] !== "-1" && (n7Html.includes('id="mMarksStudent"') || n7Html.includes('id="mMarks"'))) {
+      const preOpt = { value: selOptMatch[1], text: stripTags(selOptMatch[2]) };
+      const parsedPre = parseSubjectMarksHtml(n7Html, preOpt.text, escSurname);
+      if (parsedPre.matched) {
+        applyParsedSubject(preOpt, parsedPre);
+        preParsedValue = preOpt.value;
+      }
+    }
+
+    // Prioritize active semester disciplines from study plan/cache to minimize subrequests & latency
     let optionsToFetch = [];
     if (subjectMap.size > 0) {
       const planSubjNames = [...subjectMap.keys()].map(k => k.toLowerCase().replace(/[^a-zа-яіїєґ0-9]/gi, ''));
@@ -1841,20 +2203,22 @@ async function fetchDekanatGrades(user_name, user_pwd) {
       });
     }
     if (optionsToFetch.length === 0) {
-      optionsToFetch = options.slice(0, 10);
-    } else if (optionsToFetch.length > 12) {
-      optionsToFetch = optionsToFetch.slice(0, 12);
+      optionsToFetch = options.slice(0, lightMode ? 10 : 12);
     }
+    if (preParsedValue) {
+      optionsToFetch = optionsToFetch.filter(opt => opt.value !== preParsedValue);
+    }
+    const maxFetch = lightMode ? 10 : 12;
+    if (optionsToFetch.length > maxFetch) {
+      optionsToFetch = optionsToFetch.slice(0, maxFetch);
+    }
+
     const n7PostUrl = `https://dekanat.lnu.edu.ua/cgi-bin/classman.cgi?sesID=${sesID}`;
     const BATCH_SIZE = 10;
-    const surnameClean = String(user_name).trim().split(/\s+/)[0];
-    const escSurname = surnameClean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
     for (let i = 0; i < optionsToFetch.length; i += BATCH_SIZE) {
       const batch = optionsToFetch.slice(i, i + BATCH_SIZE);
       const batchPromises = batch.map(async (opt) => {
-        const currentMonth = new Date().getMonth() + 1;
-        const targetHlf = (currentMonth >= 9 || currentMonth === 1) ? "0" : "1";
         const body = encodeForm({
           grp,
           curCourse,
@@ -1868,6 +2232,7 @@ async function fetchDekanatGrades(user_name, user_pwd) {
         });
 
         try {
+          countFetch();
           const res = await fetch(n7PostUrl, {
             method: "POST",
             headers: {
@@ -1879,245 +2244,29 @@ async function fetchDekanatGrades(user_name, user_pwd) {
             body,
             signal: AbortSignal.timeout(6000)
           });
-          if (!res.ok) return null;
+          if (!res.ok) return { opt, html: null, failed: true };
           const buf = await res.arrayBuffer();
           const html = win1251Decoder.decode(buf);
-          return { opt, html };
+          return { opt, html, failed: false };
         } catch (e) {
-          return null;
+          return { opt, html: null, failed: true };
         }
       });
 
       const batchResults = await Promise.all(batchPromises);
       for (const item of batchResults) {
-        if (!item || !item.html) continue;
-
-        const { opt, html } = item;
-        let teacher = "";
-        let grades = [];
-        let total = 0;
-        let summaryAbsences = 0;
-
-        // Check format 1: new Dekanat v5.4 student-view (#mMarksStudent)
-        if (html.includes('id="mMarksStudent"')) {
-          const totalMatch = html.match(/(?:Сума балів|Підсумковий бал)[^<]*:\s*<strong[^>]*>([\d.,]+)<\/strong>/i);
-          if (totalMatch) total = parseFloat(totalMatch[1].replace(',', '.'));
-
-          const absenceMatch = html.match(/(?:Пропусків всього|Пропусків невиправданих)[^<]*:\s*<strong[^>]*>(\d+)<\/strong>/i);
-          if (absenceMatch) summaryAbsences = parseInt(absenceMatch[1], 10);
-
-          const tableMatch = html.match(/<table\b[^>]*id=["\x27]mMarksStudent["\x27][\s\S]*?<\/table>/i);
-          if (tableMatch) {
-            const tbodyMatch = tableMatch[0].match(/<tbody[\s\S]*?<\/tbody>/i);
-            const tbodyHtml = tbodyMatch ? tbodyMatch[0] : tableMatch[0];
-            const rows = [...tbodyHtml.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/gi)];
-
-            for (let rIdx = 0; rIdx < rows.length; rIdx++) {
-              const rowHtml = rows[rIdx][1];
-              const cells = [...rowHtml.matchAll(/<td\b[^>]*>([\s\S]*?)<\/td>/gi)].map(c => stripTags(c[1]));
-              if (cells.length < 3) continue;
-
-              const date = cells[0] || '';
-              const cat = cells[1] || 'Лек';
-              const mark1 = cells[2] || '';
-              const mark2 = cells[3] || '';
-              const note = cells[4] || '';
-
-              for (const mVal of [mark1, mark2].filter(Boolean)) {
-                const isAbsence = /^(?:[нnНNhH]|[нnНNhH]\.|\.?[нnНNhH]|[нnНNhH][бbБB]?\/[нnНNhH]?[бbБBпpПP]?|[нnНNhH][бbБBпpПP]|не\s*був|не\s*була|п|пр)$/i.test(mVal) ||
-                                  /пропуск|не\s*був|не\s*була/i.test(mVal);
-                const numVal = parseFloat(mVal.replace(',', '.'));
-
-                if (isAbsence) {
-                  grades.push({
-                    category: cat,
-                    categoryLabel: GRADE_CATEGORIES[cat]?.label || cat,
-                    date,
-                    value: "Н",
-                    isAbsence: true,
-                    note: note || "Пропуск заняття"
-                  });
-                } else if (!isNaN(numVal) && numVal > 0) {
-                  grades.push({
-                    category: cat,
-                    categoryLabel: GRADE_CATEGORIES[cat]?.label || cat,
-                    date,
-                    value: numVal,
-                    isAbsence: false,
-                    note: note || GRADE_CATEGORIES[cat]?.label || ""
-                  });
-                }
-              }
-            }
-          }
-        } else if (html.includes('id="mMarks"')) {
-          // Format 2: legacy group-matrix view (#mMarks)
-          const rowMatch = html.match(new RegExp('<tr[^>]*data-fst=["\x27][^"\x27]*' + escSurname + '[\\s\\S]*?</tr>', 'i'))
-                           || html.match(new RegExp('<tr[^>]*>[\\s\\S]*?' + escSurname + '[\\s\\S]*?</tr>', 'i'));
-          if (!rowMatch) continue;
-
-          const rowHtml = rowMatch[0];
-
-          // Parse lesson dates and teachers from thead
-          const theadMatch = html.match(/<thead[\s\S]*?<\/thead>/i);
-          const theadHtml = theadMatch ? theadMatch[0] : "";
-          const trMatches = [...theadHtml.matchAll(/<tr[\s\S]*?<\/tr>/gi)];
-
-          const dateHeaders = [];
-          if (trMatches.length >= 1) {
-            const r0 = trMatches[0][0];
-            const thCols = [...r0.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/gi)];
-            for (let thIdx = 0; thIdx < thCols.length; thIdx++) {
-              const th = thCols[thIdx];
-              const hth = (th[0].match(/data-hth=["\x27]([^"\x27]*)["\x27]/i) || [])[1] || "";
-              const title = (th[0].match(/title=["\x27]([^"\x27]*)["\x27]/i) || [])[1] || "";
-              if (!teacher && (title || hth)) {
-                teacher = title || hth.split(',')[0].trim();
-              }
-              const text = stripTags(th[1]);
-              const dateMatch = text.match(/(\d{2}\.\d{2}(?:\.\d{4})?)/);
-              if (dateMatch) {
-                dateHeaders.push({
-                  date: dateMatch[1],
-                  hth,
-                  title
-                });
-              }
-            }
-          }
-
-          // Lesson category types (Лек, Лаб, ПрСем, etc.)
-          const catList = [];
-          if (trMatches.length >= 3) {
-            const r2 = trMatches[2][0];
-            const thCols = [...r2.matchAll(/<th\b[^>]*>([\s\S]*?)<\/th>/gi)];
-            for (const th of thCols) {
-              const text = stripTags(th[1]);
-              if (text && !text.includes("ПТК") && !text.includes("Підсум") && !text.includes("Всього") && !text.includes("Невиправд")) {
-                catList.push(text);
-              }
-            }
-          }
-
-          const tdCells = [...rowHtml.matchAll(/<td\b([^>]*)>([\s\S]*?)<\/td>/gi)];
-          const seenAbsenceItemIdx = new Set();
-          const seenGradeItemIdx = new Set();
-
-          for (let cellIdx = 0; cellIdx < tdCells.length; cellIdx++) {
-            const td = tdCells[cellIdx];
-            const attrs = td[1];
-            const content = stripTags(td[2]).trim();
-
-            if (attrs.includes("f f2") || (attrs.includes("f2") && !attrs.includes("f1"))) {
-              const num = parseInt(content, 10);
-              if (!isNaN(num) && num > summaryAbsences) {
-                summaryAbsences = num;
-              }
-            }
-
-            if (attrs.includes("f f1")) {
-              const num = parseFloat(content.replace(',', '.'));
-              if (!isNaN(num) && num > total) {
-                total = num;
-              }
-            } else if (attrs.includes("data-history") || attrs.includes("data-item")) {
-              const itemIdx = parseInt((attrs.match(/data-item=["\x27](\d+)["\x27]/i) || [])[1] || "0", 10);
-              const numVal = parseFloat(content.replace(',', '.'));
-              const date = dateHeaders[itemIdx - 1]?.date || "";
-              const cat = catList[itemIdx - 1] || "Лаб";
-              const note = dateHeaders[itemIdx - 1]?.title || "";
-
-              const isAbsence = /^(?:[нnНNhH]|[нnНNhH]\.|\.?[нnНNhH]|[нnНNhH][бbБB]?\/[нnНNhH]?[бbБBпpПP]?|[нnНNhH][бbБBпpПP]|не\s*був|не\s*була|п|пр)$/i.test(content) ||
-                                /пропуск|не\s*був|не\s*була/i.test(content) ||
-                                /пропуск|не\s*був|propusk|\bnb\b/i.test(attrs);
-
-              if (isAbsence) {
-                if (!seenAbsenceItemIdx.has(itemIdx)) {
-                  seenAbsenceItemIdx.add(itemIdx);
-                  grades.push({
-                    category: cat,
-                    categoryLabel: GRADE_CATEGORIES[cat]?.label || (cat === "Лек" ? "Контроль на лекції" : (cat === "Лаб" ? "Лабораторні роб." : "Практич./Семін. зан.")),
-                    date,
-                    value: "Н",
-                    isAbsence: true,
-                    note: note || "Пропуск заняття"
-                  });
-                }
-              } else if (!isNaN(numVal) && numVal > 0) {
-                const gradeKey = `${itemIdx}_${numVal}_${date}`;
-                if (!seenGradeItemIdx.has(gradeKey)) {
-                  seenGradeItemIdx.add(gradeKey);
-                  grades.push({
-                    category: cat,
-                    categoryLabel: GRADE_CATEGORIES[cat]?.label || (cat === "Лек" ? "Контроль на лекції" : (cat === "Лаб" ? "Лабораторні роб." : "Практич./Семін. зан.")),
-                    date,
-                    value: numVal,
-                    isAbsence: false,
-                    note
-                  });
-                }
-              }
-            }
-          }
-        } else {
+        if (!item || item.failed || !item.html) {
+          failedSubjectCount++;
           continue;
         }
-
-        const sumGrades = grades.reduce((acc, g) => (!g.isAbsence && typeof g.value === 'number') ? acc + g.value : acc, 0);
-        if (total === 0 && sumGrades > 0) {
-          total = Math.round(sumGrades * 10) / 10;
+        const parsed = parseSubjectMarksHtml(item.html, item.opt.text, escSurname);
+        if (parsed.matched) {
+          applyParsedSubject(item.opt, parsed);
         }
-
-        let ects = "";
-        if (total >= 90) ects = "A";
-        else if (total >= 81) ects = "B";
-        else if (total >= 71) ects = "C";
-        else if (total >= 61) ects = "D";
-        else if (total >= 51) ects = "E";
-        else if (total >= 35) ects = "FX";
-        else if (total > 0) ects = "F";
-
-        const calculatedAbsences = grades.filter(g => g.isAbsence || g.value === 'Н' || g.value === 'н').length;
-        const absencesCount = Math.max(calculatedAbsences, summaryAbsences);
-
-        // If summary column reported more absences than specific 'Н' cells found:
-        if (summaryAbsences > calculatedAbsences) {
-          const diff = summaryAbsences - calculatedAbsences;
-          for (let k = 0; k < diff; k++) {
-            grades.push({
-              category: "Пропуск",
-              categoryLabel: "Невиправданий пропуск",
-              date: "",
-              value: "Н",
-              isAbsence: true,
-              note: "Пропуск заняття"
-            });
-          }
-        }
-
-        // Match existing subject from study plan or add new
-        let matchedKey = null;
-        for (const key of subjectMap.keys()) {
-          if (key.toLowerCase() === opt.text.toLowerCase() ||
-              key.toLowerCase().replace(/\s+/g, '') === opt.text.toLowerCase().replace(/\s+/g, '')) {
-            matchedKey = key;
-            break;
-          }
-        }
-
-        const targetKey = matchedKey || opt.text;
-        const existing = subjectMap.get(targetKey) || {};
-        subjectMap.set(targetKey, {
-          subject: targetKey,
-          teacher: teacher || existing.teacher || "—",
-          credits: existing.credits || null,
-          total: total > 0 ? total : (existing.total || 0),
-          ects: ects || existing.ects || "",
-          grades,
-          absencesCount
-        });
       }
     }
+  } else {
+    failedSubjectCount++;
   }
 
   const subjects = [...subjectMap.values()];
@@ -2156,7 +2305,8 @@ async function fetchDekanatGrades(user_name, user_pwd) {
     average,
     weightedAverage,
     totalAbsences,
-    absencesVersion: 2
+    absencesVersion: 2,
+    partialFetch: failedSubjectCount > 0
   };
 }
 
@@ -2744,23 +2894,23 @@ async function areNotifsEnabled(env, userId) {
 }
 
 async function notifyTelegramNewGrade(env, tgChatId, newGradeInfo) {
-  if (!tgChatId) return;
+  if (!tgChatId) return { delivered: false, disabled: false, permanentFailure: false, subrequestsUsed: 0 };
   const { subject, teacher, category, categoryLabel, value, date, total, isAbsence, occurrence } = newGradeInfo;
 
   // 1. Check if user disabled notifications
   const enabled = await areNotifsEnabled(env, tgChatId);
   if (!enabled) {
     console.log(`[notif] Notifications disabled by user ${tgChatId}, skipping`);
-    return;
+    return { delivered: false, disabled: true, permanentFailure: false, subrequestsUsed: 0 };
   }
 
   // 2. Reject notifications for dates older than 6 months (180 days - whole semester window)
   if (!newGradeInfo.isTest && isGradeTooOld(date, 180)) {
     console.log(`[notif] Grade date too old (${date}), skipping alert:`, subject, value);
-    return;
+    return { delivered: true, disabled: false, permanentFailure: false, alreadySent: true, subrequestsUsed: 0 };
   }
 
-  // 3. Check deduplication BEFORE sending, but ONLY commit dedupe key AFTER delivery succeeds!
+  // 3. Check deduplication BEFORE sending, using RAM + dekanat_known_grades (plus legacy notif_sent read)
   const gradeKey = newGradeInfo.gradeKey || makeGradeKey(subject, category, date, value, occurrence || 1);
   const memNotifKey = `${tgChatId}:${gradeKey}`;
   const dedupeKey = `notif_sent:${tgChatId}:${gradeKey}`;
@@ -2768,7 +2918,7 @@ async function notifyTelegramNewGrade(env, tgChatId, newGradeInfo) {
   if (!newGradeInfo.isTest) {
     if (memorySentNotifs.has(memNotifKey)) {
       console.log("[notif] Skipping duplicate alert (in RAM dedupe cache):", memNotifKey);
-      return;
+      return { delivered: true, disabled: false, permanentFailure: false, alreadySent: true, subrequestsUsed: 0 };
     }
     if (env.PREFS_KV && !checkKvBlocked()) {
       try {
@@ -2776,7 +2926,7 @@ async function notifyTelegramNewGrade(env, tgChatId, newGradeInfo) {
         if (alreadySent) {
           memorySentNotifs.add(memNotifKey);
           console.log("[notif] Skipping duplicate alert (already sent in KV):", dedupeKey);
-          return;
+          return { delivered: true, disabled: false, permanentFailure: false, alreadySent: true, subrequestsUsed: 0 };
         }
       } catch (e) {}
     }
@@ -2795,7 +2945,7 @@ async function notifyTelegramNewGrade(env, tgChatId, newGradeInfo) {
     htmlText =
       `🔔 <b>Тестове сповіщення від додатку «Розклад ФЕП»!</b>\n\n` +
       `✅ Система сповіщень успішно активна та перевірена.\n` +
-      `⏱ Фонове оновлення працює кожні 45–60 хвилин у навчальний час.\n\n` +
+      `⏱ Фонове оновлення працює щогодини у навчальний час.\n\n` +
       `🎓 <b>Зразок сповіщення про оцінку:</b>\n` +
       `📖 <b>Предмет:</b> Фізика напівпровідників\n` +
       `👨‍🏫 <b>Викладач:</b> проф. Корж\n` +
@@ -2825,10 +2975,13 @@ async function notifyTelegramNewGrade(env, tgChatId, newGradeInfo) {
 
   let tgDelivered = false;
   let pushDelivered = false;
+  let permanentFailure = false;
+  let subrequestsUsed = 0;
 
   // 4. Send Telegram notification using safe HTML mode
   if (env.BOT_TOKEN) {
     try {
+      subrequestsUsed++;
       const tgRes = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendMessage`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -2841,6 +2994,9 @@ async function notifyTelegramNewGrade(env, tgChatId, newGradeInfo) {
       const tgJson = await tgRes.json().catch(() => null);
       tgDelivered = Boolean(tgJson?.ok);
       if (!tgDelivered) {
+        if (tgJson && (tgJson.error_code === 403 || tgJson.error_code === 400)) {
+          permanentFailure = true;
+        }
         console.warn("[notif] Telegram sendMessage rejected:", tgJson?.description || tgRes.status);
       }
     } catch (err) {
@@ -2872,6 +3028,7 @@ async function notifyTelegramNewGrade(env, tgChatId, newGradeInfo) {
         const keysToClean = [];
         if (tgChatId) keysToClean.push(`push_sub:${tgChatId}`);
         if (newGradeInfo?.userName) keysToClean.push(`push_sub:${String(newGradeInfo.userName).trim().toLowerCase()}`);
+        subrequestsUsed++;
         const pushRes = await sendWebPushNotification(env, sub, {
           title: pushTitle,
           body: pushBody,
@@ -2885,19 +3042,17 @@ async function notifyTelegramNewGrade(env, tgChatId, newGradeInfo) {
     }
   }
 
-  // 6. Commit deduplication ONLY if at least one channel succeeded!
-  if (!newGradeInfo.isTest && (tgDelivered || pushDelivered)) {
+  // 6. Commit RAM dedupe ONLY if at least one channel succeeded (persistent dedupe lives in dekanat_known_grades:<uid>)
+  const delivered = Boolean(tgDelivered || pushDelivered);
+  if (!newGradeInfo.isTest && delivered) {
     memorySentNotifs.add(memNotifKey);
     if (memorySentNotifs.size > 2000) {
       const first = memorySentNotifs.values().next().value;
       memorySentNotifs.delete(first);
     }
-    if (env.PREFS_KV && !checkKvBlocked()) {
-      try {
-        await globalSafeKvPut(env.PREFS_KV, dedupeKey, "1", { expirationTtl: 180 * 86400 });
-      } catch (e) {}
-    }
   }
+
+  return { delivered, disabled: false, permanentFailure, alreadySent: false, subrequestsUsed };
 }
 
 async function handleDekanatRoutes(request, env, ctx) {
@@ -2933,6 +3088,7 @@ async function handleDekanatRoutes(request, env, ctx) {
       if (kv && userId && !checkKvBlocked()) {
         const encryptedCreds = await encryptDekanatCreds({ user_name, user_pwd }, env);
         await globalSafeKvPut(kv, `dekanat_creds:${userId}`, encryptedCreds);
+        await updateDekanatCredsIndex(kv, userId, 'add');
         await globalSafeKvPut(kv, `dekanat_cache:${userId}`, JSON.stringify({ ts: Date.now(), data: parsedData }));
         const initialKeys = collectAllGradeKeys(parsedData.subjects);
         await saveUserKnownGradeKeys(kv, userId, initialKeys);
@@ -3022,21 +3178,42 @@ async function handleDekanatRoutes(request, env, ctx) {
     try {
       const freshData = await fetchDekanatGrades(user_name, user_pwd);
 
-      // Persist encrypted credentials if user supplied fresh password
+      // Persist encrypted credentials only if missing, unencrypted, or actually changed (saves KV writes on cold starts!)
       if (body?.user_pwd && kv && userId && !checkKvBlocked()) {
         const sId = String(userId);
         if (!memoryDekanatCreds.has(sId)) {
+          let needsWrite = true;
+          let isNew = false;
+          try {
+            const rawExisting = await globalSafeKvGet(kv, `dekanat_creds:${userId}`);
+            if (!rawExisting) {
+              isNew = true;
+            } else {
+              const decExisting = await decryptDekanatCreds(rawExisting, env);
+              if (
+                decExisting?.wasEncrypted &&
+                decExisting?.creds?.user_name === user_name &&
+                decExisting?.creds?.user_pwd === user_pwd
+              ) {
+                needsWrite = false;
+              }
+            }
+          } catch {}
           memoryDekanatCreds.set(sId, { user_name, user_pwd });
-          const encCreds = await encryptDekanatCreds({ user_name, user_pwd }, env);
-          await globalSafeKvPut(kv, `dekanat_creds:${userId}`, encCreds);
+          if (needsWrite) {
+            const encCreds = await encryptDekanatCreds({ user_name, user_pwd }, env);
+            await globalSafeKvPut(kv, `dekanat_creds:${userId}`, encCreds);
+            if (isNew) await updateDekanatCredsIndex(kv, userId, 'add');
+          }
         }
       }
 
       const cachedFp = cached?.data ? getGradesFingerprint(cached.data) : null;
       const freshFp = getGradesFingerprint(freshData);
       const hasChanged = !cachedFp || cachedFp !== freshFp;
+      let knownKeysChanged = false;
 
-      // Check for new grades with persistent known keys & deduplication
+      // Check for new grades with persistent known keys & delivery-confirmed dedupe
       if (userId && env.BOT_TOKEN && Array.isArray(freshData.subjects)) {
         const knownKeysSet = await getUserKnownGradeKeys(kv, userId);
 
@@ -3056,30 +3233,36 @@ async function handleDekanatRoutes(request, env, ctx) {
           const newGrades = findNewGrades(cached?.data?.subjects, freshData.subjects, knownKeysSet, 180);
           if (newGrades.length > 0) {
             for (const ng of newGrades) {
-              knownKeysSet.add(ng.gradeKey || makeGradeKey(ng.subject, ng.category, ng.date, ng.value, ng.occurrence || 1));
-              if (ctx && ctx.waitUntil) {
-                ctx.waitUntil(notifyTelegramNewGrade(env, userId, ng));
-              } else {
-                notifyTelegramNewGrade(env, userId, ng).catch(() => {});
+              const gk = ng.gradeKey || makeGradeKey(ng.subject, ng.category, ng.date, ng.value, ng.occurrence || 1);
+              const notifRes = await notifyTelegramNewGrade(env, userId, ng);
+              if (notifRes?.delivered || notifRes?.disabled || notifRes?.permanentFailure || notifRes?.alreadySent) {
+                if (!knownKeysSet.has(gk)) {
+                  knownKeysSet.add(gk);
+                  knownKeysChanged = true;
+                }
               }
             }
           }
+        } else {
+          for (const k of collectAllGradeKeys(freshData.subjects)) {
+            knownKeysSet.add(k);
+          }
+          knownKeysChanged = true;
         }
 
-        for (const k of collectAllGradeKeys(freshData.subjects)) {
-          knownKeysSet.add(k);
-        }
-
-        if (hasChanged || isFirstSync) {
+        if ((knownKeysChanged || isFirstSync) && !freshData.partialFetch) {
+          await saveUserKnownGradeKeys(kv, userId, knownKeysSet);
+        } else if (knownKeysChanged) {
           await saveUserKnownGradeKeys(kv, userId, knownKeysSet);
         }
       }
 
       if (sUid) {
         memoryDekanatCache.set(sUid, { ts: Date.now(), data: freshData });
+        if (!freshData.partialFetch) memoryDekanatLastChecked.set(sUid, Date.now());
       }
 
-      if ((hasChanged || !cached) && kv && userId && !checkKvBlocked()) {
+      if (((hasChanged && !freshData.partialFetch) || !cached) && kv && userId && !checkKvBlocked()) {
         await globalSafeKvPut(kv, `dekanat_cache:${userId}`, JSON.stringify({ ts: Date.now(), data: freshData }));
       }
 
@@ -3119,9 +3302,11 @@ async function handleDekanatRoutes(request, env, ctx) {
       const sUid = String(userId);
       memoryDekanatCreds.delete(sUid);
       memoryDekanatCache.delete(sUid);
+      memoryDekanatLastChecked.delete(sUid);
       if (kv && !checkKvBlocked()) {
         await globalSafeKvDelete(kv, `dekanat_creds:${userId}`);
         await globalSafeKvDelete(kv, `dekanat_cache:${userId}`);
+        await updateDekanatCredsIndex(kv, userId, 'remove');
       }
     }
     return json({ ok: true });
@@ -3157,9 +3342,11 @@ async function handleDekanatRoutes(request, env, ctx) {
       return json({ ok: false, error: 'Unauthorized' }, 403);
     }
     const force = url.searchParams.get('force') !== '0';
-    const lastRunRaw = kv ? await globalSafeKvGet(kv, 'cron_last_run') : null;
-    let lastRun = null;
-    try { if (lastRunRaw) lastRun = JSON.parse(lastRunRaw); } catch {}
+    let lastRun = memoryCronLastRun;
+    if (!lastRun && kv) {
+      const lastRunRaw = await globalSafeKvGet(kv, 'cron_last_run');
+      try { if (lastRunRaw) lastRun = JSON.parse(lastRunRaw); } catch {}
+    }
     const res = await runDekanatAutoCheck(env, ctx, { force });
     return json({ ...res, lastCronTrigger: lastRun });
   }
@@ -3902,6 +4089,24 @@ export default {
         }
 
         try {
+          let prevObj = memoryUserSyncCache.get(uid);
+          if (!prevObj && kv && !checkKvBlocked()) {
+            try {
+              const rawPrev = await globalSafeKvGet(kv, `user_sync:${uid}`);
+              if (rawPrev) {
+                prevObj = JSON.parse(rawPrev);
+                memoryUserSyncCache.set(uid, prevObj);
+              }
+            } catch {}
+          }
+          if (prevObj) {
+            const { updatedAt: prevTs, ...prevRest } = prevObj;
+            const { updatedAt: _newTs, ...nextRest } = data;
+            if (JSON.stringify(prevRest) === JSON.stringify(nextRest)) {
+              return jsonRes({ ok: true, updatedAt: prevTs || Date.now(), unchanged: true });
+            }
+          }
+
           const payload = {
             ...data,
             updatedAt: Date.now()
@@ -4585,9 +4790,10 @@ export default {
           const info = normalizeSchedule(raw);
           memoryScheduleCache.set(memKey, { ts: Date.now(), schedule: raw, normalized: info });
           if (KV && !checkKvBlocked()) {
+            const isBuiltInExam = Boolean(raw.examSession?.active && raw.examSession?.hasOfficialExams);
             const mem = memoryScheduleCache.get(fallbackKey);
             const lastKv = mem?.lastKv || 0;
-            if (Date.now() - lastKv > 6 * 3600 * 1000) {
+            if (!isBuiltInExam && Date.now() - lastKv > 24 * 3600 * 1000) {
               const entryObj = { ts: Date.now(), schedule: raw, lastKv: Date.now() };
               memoryScheduleCache.set(fallbackKey, entryObj);
               const saveTask = safeKvPut(fallbackKey, JSON.stringify({ ts: Date.now(), schedule: raw }), { expirationTtl: 1209600 });
@@ -7469,8 +7675,11 @@ if (data === "link:site") {
 
   // ─── CRON: auto-check Dekanat grades for all users ─────────────────────────
   async scheduled(event, env, ctx) {
-    if (env?.PREFS_KV) {
-      await globalSafeKvPut(env.PREFS_KV, 'cron_last_run', JSON.stringify({ ts: Date.now(), cron: event?.cron || '' }));
+    const now = Date.now();
+    memoryCronLastRun = { ts: now, cron: event?.cron || '' };
+    if (env?.PREFS_KV && !checkKvBlocked() && (now - memoryCronLastRunKvTs) > 3 * 3600 * 1000) {
+      memoryCronLastRunKvTs = now;
+      await globalSafeKvPut(env.PREFS_KV, 'cron_last_run', JSON.stringify(memoryCronLastRun));
     }
     return await runDekanatAutoCheck(env, ctx, { force: false });
   },
@@ -7484,46 +7693,60 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
   // ── Exact DST-aware Kyiv time (UTC+2 winter / UTC+3 summer automatically) ──
   const kp = getKyivDateParts();
   const kyivHour = kp.hour;
-  const isNight = kyivHour >= 1 && kyivHour < 7;
+  const isNight = kyivHour >= 1 && kyivHour < 8;
 
-  // Smart adaptive frequency: 3 hours at deep night (01:00–06:59) to save KV/CPU, 45 min during study/daytime hours
-  const defaultSkipMs = isNight ? (3 * 60 * 60 * 1000) : (45 * 60 * 1000);
+  // 2-minute cron slot; at night (01:00–07:59 Kyiv) run only every 8 min (0 subrequests & 0 KV ops on skipped ticks)
+  const slot = Math.floor(Date.now() / (2 * 60 * 1000));
+  if (isNight && !options.force && slot % 4 !== 0) {
+    return { ok: true, skipped: 'night_throttle', kyivHour, isNight };
+  }
+
+  // Daytime: ~35 min skip window so 78 users are covered evenly every ~52 min (3 users / 2 min)
+  const defaultSkipMs = isNight ? (3 * 60 * 60 * 1000) : (35 * 60 * 1000);
   const SKIP_IF_NEWER_MS = (options.skipMs !== undefined) ? options.skipMs : defaultSkipMs;
 
   let checkedCount = 0;
   let newGradesTotal = 0;
   const userResults = [];
-  let allKeys = [];
+  const subreqCounter = { count: 0 };
+  let allKeyNames = [];
 
   try {
-    const listed = await kv.list({ prefix: 'dekanat_creds:' });
-    allKeys = listed.keys || [];
-    if (allKeys.length === 0) {
-      return { ok: true, checkedCount: 0, users: [] };
+    allKeyNames = await getDekanatCredsKeyList(kv, Boolean(options.force));
+    if (allKeyNames.length === 0) {
+      return { ok: true, checkedCount: 0, totalUsers: 0, subrequestsUsed: 0, users: [] };
     }
 
-    const BATCH_SIZE = Math.min(4, Math.max(2, Math.ceil(allKeys.length / 6)));
-    const intervalIndex = Math.floor(Date.now() / (10 * 60 * 1000));
-    const cursor = (intervalIndex * BATCH_SIZE) % allKeys.length;
-
+    // Fair deterministic round-robin with cycle shift (covers every user evenly even if total % STEP === 0)
+    const STEP = 3;
+    const effSlot = isNight ? Math.floor(slot / 4) : slot;
+    const total = allKeyNames.length;
+    const cycle = Math.floor((effSlot * STEP) / Math.max(1, total));
     const selectedKeys = [];
-    for (let i = 0; i < BATCH_SIZE && i < allKeys.length; i++) {
-      const idx = (cursor + i) % allKeys.length;
-      selectedKeys.push(allKeys[idx]);
+    for (let i = 0; i < Math.min(STEP, total); i++) {
+      const idx = ((effSlot * STEP) + i + cycle) % total;
+      const name = allKeyNames[idx];
+      if (!selectedKeys.includes(name)) selectedKeys.push(name);
     }
 
-    const adminId = env.ADMIN_USER_ID ? String(env.ADMIN_USER_ID).trim() : null;
-    const adminKeyName = adminId ? `dekanat_creds:${adminId}` : null;
-    if (adminKeyName && allKeys.some(k => k.name === adminKeyName) && !selectedKeys.some(k => k.name === adminKeyName)) {
-      if (intervalIndex % 3 === 0 && selectedKeys.length > 0) {
-        selectedKeys[selectedKeys.length - 1] = { name: adminKeyName };
+    for (const keyName of selectedKeys) {
+      // Strict subrequest budget guard: stay well below Cloudflare Free Tier 50-subrequest limit
+      if (checkedCount > 0 && subreqCounter.count > 26) {
+        userResults.push({ keyName, skipped: 'subrequest_budget' });
+        break;
       }
-    }
 
-    for (const key of selectedKeys) {
-      const userId = key.name.replace('dekanat_creds:', '');
+      const userId = keyName.replace('dekanat_creds:', '');
       try {
-        const rawCreds = await globalSafeKvGet(kv, key.name);
+        const sUid = String(userId);
+        const nowTs = Date.now();
+        const memLastChecked = memoryDekanatLastChecked.get(sUid) || 0;
+        if (!options.force && memLastChecked && (nowTs - memLastChecked) < SKIP_IF_NEWER_MS) {
+          userResults.push({ userId, skipped: 'recently_checked_ram', ts: memLastChecked });
+          continue;
+        }
+
+        const rawCreds = await globalSafeKvGet(kv, keyName);
         const dec = await decryptDekanatCreds(rawCreds, env);
         if (!dec?.creds) continue;
         const { user_name, user_pwd } = dec.creds;
@@ -7532,28 +7755,39 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
         // Transparently upgrade legacy plaintext creds to AES-GCM encrypted storage
         if (!dec.wasEncrypted && !checkKvBlocked()) {
           const upgraded = await encryptDekanatCreds(dec.creds, env);
-          await globalSafeKvPut(kv, key.name, upgraded);
+          await globalSafeKvPut(kv, keyName, upgraded);
         }
 
         // Load cached grades
         const rawCache = await globalSafeKvGet(kv, `dekanat_cache:${userId}`);
         const cached = rawCache ? JSON.parse(rawCache) : null;
 
-        if (!options.force && cached && cached.ts && (Date.now() - cached.ts) < SKIP_IF_NEWER_MS) {
+        if (!options.force && cached && cached.ts && (nowTs - cached.ts) < SKIP_IF_NEWER_MS) {
+          memoryDekanatLastChecked.set(sUid, cached.ts);
           userResults.push({ userId, user_name, skipped: 'recently_synced', ts: cached.ts });
           continue;
         }
 
         let freshData;
         try {
-          freshData = await fetchDekanatGrades(user_name, user_pwd);
+          freshData = await fetchDekanatGrades(user_name, user_pwd, {
+            lightMode: Boolean(cached?.data?.subjects?.length),
+            cachedData: cached?.data || null,
+            subreqCounter
+          });
         } catch (fetchErr) {
           userResults.push({ userId, user_name, error: fetchErr.message });
           continue;
         }
 
         checkedCount++;
+        if (!freshData.partialFetch) {
+          memoryDekanatLastChecked.set(sUid, Date.now());
+        }
+
         let hasNewGrades = false;
+        let deliveredAny = false;
+        let knownKeysChanged = false;
 
         const cachedFp = cached?.data ? getGradesFingerprint(cached.data) : null;
         const freshFp = getGradesFingerprint(freshData);
@@ -7574,34 +7808,48 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
             newGradesTotal += newGrades.length;
             for (const ng of newGrades) {
               ng.userName = user_name;
-              knownKeysSet.add(ng.gradeKey || makeGradeKey(ng.subject, ng.category, ng.date, ng.value, ng.occurrence || 1));
-              if (ctx && ctx.waitUntil) {
-                ctx.waitUntil(notifyTelegramNewGrade(env, userId, ng));
-              } else {
-                await notifyTelegramNewGrade(env, userId, ng);
+              const gk = ng.gradeKey || makeGradeKey(ng.subject, ng.category, ng.date, ng.value, ng.occurrence || 1);
+              const notifRes = await notifyTelegramNewGrade(env, userId, ng);
+              subreqCounter.count += (notifRes?.subrequestsUsed || 0);
+              if (notifRes?.delivered) deliveredAny = true;
+              // ONLY mark known when delivered, disabled, permanently rejected, or already sent — retries on transient errors!
+              if (notifRes?.delivered || notifRes?.disabled || notifRes?.permanentFailure || notifRes?.alreadySent) {
+                if (!knownKeysSet.has(gk)) {
+                  knownKeysSet.add(gk);
+                  knownKeysChanged = true;
+                }
               }
             }
           }
-        }
-
-        for (const k of collectAllGradeKeys(freshData.subjects)) {
-          knownKeysSet.add(k);
+        } else if (isFirstSync && !freshData.partialFetch) {
+          for (const k of collectAllGradeKeys(freshData.subjects)) {
+            knownKeysSet.add(k);
+          }
+          knownKeysChanged = true;
         }
 
         const hasDataChanged = !cachedFp || cachedFp !== freshFp || hasNewGrades || isFirstSync;
+        const shouldSaveKv = (hasDataChanged && !freshData.partialFetch) || deliveredAny || (isFirstSync && !freshData.partialFetch);
 
-        if (hasDataChanged && !checkKvBlocked()) {
-          await saveUserKnownGradeKeys(kv, userId, knownKeysSet);
-          await globalSafeKvPut(kv, `dekanat_cache:${userId}`, JSON.stringify({ ts: Date.now(), data: freshData }));
+        if (shouldSaveKv && !checkKvBlocked()) {
+          if (knownKeysChanged || isFirstSync) {
+            await saveUserKnownGradeKeys(kv, userId, knownKeysSet);
+          }
+          if (!freshData.partialFetch) {
+            await globalSafeKvPut(kv, `dekanat_cache:${userId}`, JSON.stringify({ ts: Date.now(), data: freshData }));
+          }
         }
 
-        const sUid = String(userId);
-        memoryDekanatCache.set(sUid, { ts: Date.now(), data: freshData });
+        if (!freshData.partialFetch) {
+          memoryDekanatCache.set(sUid, { ts: Date.now(), data: freshData });
+        }
 
         userResults.push({
           userId,
           user_name,
           hasNewGrades,
+          deliveredAny,
+          partialFetch: Boolean(freshData.partialFetch),
           totalAbsences: freshData.totalAbsences || 0,
           subjectsCount: (freshData.subjects || []).length
         });
@@ -7620,9 +7868,10 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
     ok: true,
     kyivHour,
     isNight,
-    totalUsers: allKeys.length,
+    totalUsers: allKeyNames.length,
     checkedCount,
     newGradesTotal,
+    subrequestsUsed: subreqCounter.count,
     users: userResults
   };
 }
