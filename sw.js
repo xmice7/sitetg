@@ -12,7 +12,7 @@
       ╚═════════╝               
 */
 
-const CACHE_NAME = 'fep-schedule-v17-turbo';
+const CACHE_NAME = 'fep-schedule-v18-exams';
 const OFFLINE_PAGE = './index.html';
 
 const PRECACHE_URLS = [

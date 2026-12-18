@@ -320,6 +320,461 @@ async function getSchedule(group, range) {
   return parseScheduleHtml(html);
 }
 
+// ─── WINTER EXAM SESSION 2026–2027 & WINTER HOLIDAYS ENGINE ─────────────────
+const EXAM_SESSION_START_ISO = '2026-12-19';
+const EXAM_SESSION_DEFAULT_END_ISO = '2027-01-10';
+const WINTER_BREAK_END_ISO = '2027-02-07';
+const SECOND_SEMESTER_START_ISO = '2027-02-08';
+
+// Official exam schedule for all 53 Bachelor groups of the Faculty of Electronics & Computer Technologies
+// Format: [isoDate, startTime, subject, teacher, room]
+const EXAMS_2026_WINTER = {
+  // 1 КУРС
+  'феі11': [
+    ['2026-12-19', '09:00', "Основи організації комп'ютерних систем", 'проф. Бордун О.М.', 'ауд. 2/Б'],
+    ['2026-12-23', '09:00', 'Вища математика', 'доц. Жумік О.В.', 'ауд. 129/Т'],
+    ['2027-01-05', '09:00', 'Алгоритмізація та програмування', 'доц. Хвищун І.О.', 'к.к. № 6/Т'],
+    ['2027-01-09', '09:00', 'Дискретна математика', 'доц. Вельгош С.Р.', 'к.к. № 4/Т'],
+  ],
+  'феі12': [
+    ['2026-12-19', '09:00', 'Вища математика', 'доц. Жумік О.В.', 'ауд. 129/Т'],
+    ['2027-01-02', '09:00', "Основи організації комп'ютерних систем", 'проф. Бордун О.М.', 'ауд. 2/Б'],
+    ['2027-01-06', '09:00', 'Дискретна математика', 'доц. Вельгош С.Р.', 'к.к. № 4/Т'],
+    ['2027-01-09', '09:00', 'Алгоритмізація та програмування', 'доц. Хвищун І.О.', 'к.к. № 6/Т'],
+  ],
+  'феі13': [
+    ['2026-12-21', '09:00', 'Вища математика', 'доц. Жумік О.В.', 'ауд. 129/Т'],
+    ['2027-01-02', '09:00', 'Дискретна математика', 'доц. Вельгош С.Р.', 'к.к. № 4/Т'],
+    ['2027-01-06', '09:00', 'Алгоритмізація та програмування', 'доц. Хвищун І.О.', 'к.к. № 6/Т'],
+    ['2027-01-09', '09:00', "Основи організації комп'ютерних систем", 'проф. Бордун О.М.', 'ауд. 2/Б'],
+  ],
+  'феі14': [
+    ['2026-12-21', '09:00', 'Алгоритмізація та програмування', 'доц. Хвищун І.О.', 'к.к. № 6/Т'],
+    ['2027-01-02', '09:00', 'Вища математика', 'доц. Цаповська Ж.Я.', 'ауд. 1/Б'],
+    ['2027-01-05', '09:00', 'Дискретна математика', 'доц. Вельгош С.Р.', 'к.к. № 4/Т'],
+    ['2027-01-08', '09:00', "Основи організації комп'ютерних систем", 'проф. Бордун О.М.', 'ауд. 2/Б'],
+  ],
+  'феі15': [
+    ['2026-12-19', '09:00', 'Дискретна математика', 'доц. Вельгош С.Р.', 'к.к. № 4/Т'],
+    ['2026-12-23', '09:00', 'Вища математика', 'доц. Цаповська Ж.Я.', 'ауд. 2/Б'],
+    ['2027-01-06', '09:00', "Основи організації комп'ютерних систем", 'проф. Бордун О.М.', 'ауд. 2/Б'],
+    ['2027-01-09', '14:00', 'Алгоритмізація та програмування', 'доц. Хвищун І.О.', 'к.к. № 6/Т'],
+  ],
+  'феі16': [
+    ['2026-12-19', '09:00', 'Алгоритмізація та програмування', 'доц. Хвищун І.О.', 'к.к. № 6/Т'],
+    ['2026-12-23', '09:00', 'Дискретна математика', 'доц. Вельгош С.Р.', 'к.к. № 4/Т'],
+    ['2027-01-06', '09:00', 'Вища математика', 'доц. Цаповська Ж.Я.', 'ауд. 1/Б'],
+    ['2027-01-09', '14:00', "Основи організації комп'ютерних систем", 'проф. Бордун О.М.', 'ауд. 2/Б'],
+  ],
+  'фел11': [
+    ['2026-12-21', '09:00', 'Вища математика', 'доц. Зеліско Г.В.', 'ауд. 128/Т'],
+    ['2027-01-04', '09:00', 'Фізичні основи електроніки', 'проф. Бордун О.М.', 'ауд. 2/Б'],
+    ['2027-01-08', '09:00', "Архітектура комп'ютерів і програмування", 'доц. Слободзян Д.П.', 'ауд. 122/Т'],
+  ],
+  'фел12': [
+    ['2026-12-22', '09:00', 'Вища математика', 'доц. Зеліско Г.В.', 'ауд. 128/Т'],
+    ['2027-01-05', '09:00', 'Фізичні основи електроніки', 'проф. Бордун О.М.', 'ауд. 2/Б'],
+    ['2027-01-09', '09:00', "Архітектура комп'ютерів і програмування", 'доц. Слободзян Д.П.', 'ауд. 122/Т'],
+  ],
+  'фем11': [
+    ['2026-12-21', '09:00', 'Загальна фізика', 'проф. Бордун О.М.', 'ауд. 2/Б'],
+    ['2027-01-04', '09:00', 'Вища математика', 'доц. Цаповська Ж.Я.', 'ауд. 1/Б'],
+    ['2027-01-08', '09:00', 'Програмування', 'доц. Лис Р.М.', 'к.к. № 12/Т'],
+  ],
+  'фем12': [
+    ['2026-12-23', '09:00', 'Загальна фізика', 'проф. Бордун О.М.', 'ауд. 3/Б'],
+    ['2027-01-05', '09:00', 'Вища математика', 'доц. Цаповська Ж.Я.', 'ауд. 1/Б'],
+    ['2027-01-09', '09:00', 'Програмування', 'доц. Лис Р.М.', 'к.к. № 12/Т'],
+  ],
+  'фес11': [
+    ['2026-12-19', '09:00', 'Програмування', 'ас. Паранчук Р.Я.', 'к.к. 313/Т'],
+    ['2026-12-23', '09:00', 'Вища математика', 'доц. Зеліско Г.В.', 'ауд. 128/Т'],
+    ['2027-01-05', '09:00', "Архітектура комп'ютерів", 'доц. Катеринчук І.М.', 'к.к. № 13/Т'],
+    ['2027-01-09', '14:00', 'Дискретна математика', 'доц. Вельгош С.Р.', 'к.к. № 4/Т'],
+  ],
+  'фес12': [
+    ['2026-12-21', '09:00', 'Програмування', 'ас. Паранчук Р.Я.', 'к.к. № 4/Т'],
+    ['2027-01-02', '09:00', 'Вища математика', 'доц. Зеліско Г.В.', 'ауд. 128/Т'],
+    ['2027-01-05', '14:00', 'Дискретна математика', 'доц. Вельгош С.Р.', 'к.к. № 4/Т'],
+    ['2027-01-09', '09:00', "Архітектура комп'ютерів", 'доц. Катеринчук І.М.', 'к.к. № 13/Т'],
+  ],
+  'феп11': [
+    ['2026-12-19', '09:00', "Архітектура комп'ютерів та комп'ютерна електроніка", 'проф. Коман Б.П.', 'к.к. № 9/Б'],
+    ['2026-12-23', '09:00', 'Основи інженерії програмного забезпечення', 'доц. Мисюк Р.В.', 'к.к. № 8/Б'],
+    ['2027-01-05', '09:00', 'Вища математика', 'доц. Зеліско Г.В.', 'ауд. 128/Т'],
+    ['2027-01-09', '09:00', 'Основи програмування', 'проф. Крупич О.М.', 'ауд. 128/Т'],
+  ],
+  'феп12': [
+    ['2026-12-21', '09:00', "Архітектура комп'ютерів та комп'ютерна електроніка", 'проф. Коман Б.П.', 'к.к. № 9/Б'],
+    ['2027-01-02', '09:00', 'Основи програмування', 'проф. Крупич О.М.', 'к.к. № 13/Т'],
+    ['2027-01-06', '09:00', 'Вища математика', 'доц. Зеліско Г.В.', 'ауд. 128/Т'],
+    ['2027-01-10', '09:00', 'Основи інженерії програмного забезпечення', 'доц. Мисюк Р.В.', 'к.к. № 11/Б'],
+  ],
+  'феп13': [
+    ['2026-12-19', '09:00', 'Основи інженерії програмного забезпечення', 'доц. Мисюк Р.В.', 'к.к. № 5/Б'],
+    ['2026-12-22', '09:00', "Архітектура комп'ютерів та комп'ютерна електроніка", 'проф. Коман Б.П.', 'к.к. № 9/Б'],
+    ['2027-01-04', '09:00', 'Вища математика', 'доц. Зеліско Г.В.', 'ауд. 128/Т'],
+    ['2027-01-08', '09:00', 'Основи програмування', 'проф. Крупич О.М.', 'к.к. № 13/Т'],
+  ],
+  'феп14': [
+    ['2026-12-19', '09:00', 'Основи програмування', 'проф. Крупич О.М.', 'ауд. 406/Т'],
+    ['2026-12-23', '09:00', "Архітектура комп'ютерів та комп'ютерна електроніка", 'проф. Коман Б.П.', 'к.к. № 9/Б'],
+    ['2027-01-04', '09:00', 'Основи інженерії програмного забезпечення', 'доц. Мисюк Р.В.', 'к.к. № 11/Б'],
+    ['2027-01-08', '09:00', 'Вища математика', 'доц. Зеліско Г.В.', 'ауд. 128/Т'],
+  ],
+  // 2 КУРС
+  'феі21': [
+    ['2026-12-22', '09:00', 'Організація баз даних та знань', 'ас. Гусак О.В.', 'к.к. № 8/Б'],
+    ['2027-01-07', '09:00', 'Веб програмування на стороні сервера', 'ас. Чмихало О.С.', 'к.к. № 5/Б'],
+  ],
+  'феі22': [
+    ['2026-12-23', '09:00', 'Веб програмування на стороні сервера', 'ас. Чмихало О.С.', 'к.к. № 5/Б'],
+    ['2027-01-08', '09:00', 'Організація баз даних та знань', 'ас. Гусак О.В.', 'к.к. № 8/Б'],
+  ],
+  'феі23': [
+    ['2026-12-21', '09:00', 'Організація баз даних та знань', 'ас. Гусак О.В.', 'к.к. № 8/Б'],
+    ['2027-01-09', '09:00', 'Веб програмування на стороні сервера', 'ас. Чмихало О.С.', 'к.к. № 5/Б'],
+  ],
+  'феі24': [
+    ['2027-01-02', '09:00', 'Організація баз даних та знань', 'ас. Гусак О.В.', 'к.к. № 8/Б'],
+    ['2027-01-08', '09:00', 'Веб програмування на стороні сервера', 'ас. Чмихало О.С.', 'к.к. № 5/Б'],
+  ],
+  'феі25': [
+    ['2026-12-22', '09:00', 'Веб програмування на стороні сервера', 'ас. Чмихало О.С.', 'к.к. № 5/Б'],
+    ['2027-01-07', '09:00', 'Організація баз даних та знань', 'ас. Гусак О.В.', 'к.к. № 8/Б'],
+  ],
+  'феп21': [
+    ['2026-12-19', '09:00', 'Бази даних', 'ас. Гусак О.В.', 'к.к. № 8/Б'],
+    ['2027-01-02', '09:00', 'Вища математика', 'доц. Жумік О.В.', 'ауд. 406/Т'],
+    ['2027-01-07', '09:00', 'Алгоритми і структури даних', 'доц. Середницька Х.І.', 'к.к. № 12/Т'],
+  ],
+  'феп22': [
+    ['2026-12-19', '09:00', 'Алгоритми і структури даних', 'доц. Середницька Х.І.', 'к.к. № 12/Т'],
+    ['2027-01-02', '14:00', 'Бази даних', 'ас. Гусак О.В.', 'к.к. № 8/Б'],
+    ['2027-01-06', '09:00', 'Вища математика', 'доц. Жумік О.В.', 'ауд. 406/Т'],
+  ],
+  'феп23': [
+    ['2026-12-22', '09:00', 'Алгоритми і структури даних', 'доц. Середницька Х.І.', 'к.к. № 12/Т'],
+    ['2027-01-05', '09:00', 'Вища математика', 'доц. Жумік О.В.', 'ауд. 406/Т'],
+    ['2027-01-09', '09:00', 'Бази даних', 'ас. Гусак О.В.', 'к.к. № 8/Б'],
+  ],
+  'фем21': [
+    ['2026-12-21', '09:00', 'ТІМС', 'доц. Васильків І.М.', 'ауд. 407/Т'],
+    ['2027-01-04', '09:00', 'Електротехніка', 'доц. Матвіїшин І.М.', 'ауд. 406/Т'],
+    ['2027-01-08', '09:00', 'Основи аналітичних систем', 'проф. Демків Т.М.', 'ауд. 3/Б'],
+  ],
+  'фел21': [
+    ['2026-12-21', '09:00', 'Напівпровідникова електроніка', 'проф. Галій П.В.', 'ауд. 5/Б'],
+    ['2027-01-04', '09:00', 'Алгоритми і типи даних', 'доц. Бігдай В.Г.', 'ауд. 4/Б'],
+    ['2027-01-09', '09:00', 'ТІМС', 'доц. Васильків І.М.', 'ауд. 407/Т'],
+  ],
+  'фес21': [
+    ['2026-12-22', '09:00', 'ТІМС', 'доц. Васильків І.М.', 'ауд. 407/Т'],
+    ['2027-01-07', '09:00', 'Цифрова обробка інформації', 'доц. Фургала Ю.М.', 'ауд. 204/Б'],
+  ],
+  // 3 КУРС
+  'феі31': [
+    ['2026-12-19', '09:00', 'Мікропроцесорна техніка', 'ас. Миронюк Д.М.', 'к.к. № 1/Т'],
+    ['2026-12-22', '09:00', 'Крос-платформне програмування', 'ас. Калинчук Т.В.', 'к.к. № 6/Т'],
+    ['2027-01-03', '09:00', 'Теорія прийняття рішень', 'доц. Катеринчук І.М.', 'к.к. № 13/Т'],
+    ['2027-01-06', '09:00', 'Розробка та проектування інформаційних систем', 'доц. Ненчук Т.М.', 'к.к. № 11/Б'],
+    ['2027-01-09', '09:00', 'Технології захисту інформації', 'проф. Монастирський Л.С.', 'к.к. № 10/Б'],
+  ],
+  'феі32': [
+    ['2026-12-19', '09:00', 'Крос-платформне програмування', 'ас. Калинчук Т.В.', 'ауд. 130/Т'],
+    ['2026-12-22', '09:00', 'Мікропроцесорна техніка', 'ас. Миронюк Д.М.', 'к.к. № 1/Т'],
+    ['2027-01-03', '09:00', 'Технології захисту інформації', 'проф. Монастирський Л.С.', 'к.к. № 10/Б'],
+    ['2027-01-06', '09:00', 'Теорія прийняття рішень', 'доц. Катеринчук І.М.', 'к.к. № 13/Т'],
+    ['2027-01-09', '09:00', 'Розробка та проектування інформаційних систем', 'доц. Ненчук Т.М.', 'к.к. № 11/Б'],
+  ],
+  'феі33': [
+    ['2026-12-19', '09:00', 'Розробка та проектування інформаційних систем', 'доц. Ненчук Т.М.', 'к.к. № 11/Б'],
+    ['2026-12-22', '09:00', 'Технології захисту інформації', 'проф. Монастирський Л.С.', 'к.к. № 10/Б'],
+    ['2027-01-03', '09:00', 'Мікропроцесорна техніка', 'ас. Миронюк Д.М.', 'к.к. № 1/Т'],
+    ['2027-01-06', '09:00', 'Крос-платформне програмування', 'ас. Калинчук Т.В.', 'к.к. № 313/Т'],
+    ['2027-01-09', '14:00', 'Теорія прийняття рішень', 'доц. Катеринчук І.М.', 'к.к. № 13/Т'],
+  ],
+  'феі34': [
+    ['2026-12-19', '14:00', 'Теорія прийняття рішень', 'доц. Катеринчук І.М.', 'к.к. № 13/Т'],
+    ['2026-12-23', '09:00', 'Розробка та проектування інформаційних систем', 'доц. Ненчук Т.М.', 'к.к. № 11/Б'],
+    ['2027-01-03', '09:00', 'Крос-платформне програмування', 'ас. Калинчук Т.В.', 'к.к. № 6/Т'],
+    ['2027-01-06', '14:00', 'Технології захисту інформації', 'проф. Монастирський Л.С.', 'к.к. № 10/Б'],
+    ['2027-01-09', '09:00', 'Мікропроцесорна техніка', 'ас. Миронюк Д.М.', 'к.к. № 1/Т'],
+  ],
+  'феі35': [
+    ['2026-12-19', '09:00', 'Теорія прийняття рішень', 'доц. Катеринчук І.М.', 'к.к. № 13/Т'],
+    ['2026-12-22', '14:00', 'Мікропроцесорна техніка', 'ас. Миронюк Д.М.', 'к.к. № 1/Т'],
+    ['2027-01-03', '09:00', 'Розробка та проектування інформаційних систем', 'доц. Ненчук Т.М.', 'к.к. № 11/Б'],
+    ['2027-01-06', '09:00', 'Технології захисту інформації', 'проф. Монастирський Л.С.', 'к.к. № 10/Б'],
+    ['2027-01-09', '09:00', 'Крос-платформне програмування', 'ас. Калинчук Т.В.', 'к.к. 313/Т'],
+  ],
+  'феі36': [
+    ['2026-12-19', '14:00', 'Мікропроцесорна техніка', 'ас. Миронюк Д.М.', 'к.к. № 1/Т'],
+    ['2026-12-23', '09:00', 'Крос-платформне програмування', 'ас. Калинчук Т.В.', 'к.к. № 6/Т'],
+    ['2027-01-03', '14:00', 'Теорія прийняття рішень', 'доц. Катеринчук І.М.', 'к.к. № 13/Т'],
+    ['2027-01-06', '14:00', 'Розробка та проектування інформаційних систем', 'доц. Ненчук Т.М.', 'к.к. № 11/Б'],
+    ['2027-01-09', '14:00', 'Технології захисту інформації', 'проф. Монастирський Л.С.', 'к.к. № 10/Б'],
+  ],
+  'феі37': [
+    ['2026-12-19', '14:00', 'Крос-платформне програмування', 'ас. Калинчук Т.В.', 'ауд. 130/Т'],
+    ['2026-12-23', '09:00', 'Мікропроцесорна техніка', 'ас. Миронюк Д.М.', 'к.к. № 1/Т'],
+    ['2027-01-03', '14:00', 'Технології захисту інформації', 'проф. Монастирський Л.С.', 'к.к. № 10/Б'],
+    ['2027-01-06', '14:00', 'Теорія прийняття рішень', 'доц. Катеринчук І.М.', 'к.к. № 13/Т'],
+    ['2027-01-09', '14:00', 'Розробка та проектування інформаційних систем', 'доц. Ненчук Т.М.', 'к.к. № 11/Б'],
+  ],
+  'феп31': [
+    ['2026-12-21', '14:00', 'Методи та технології обчислень', 'доц. Мисюк Р.В.', 'к.к. № 11/Б'],
+    ['2027-01-04', '09:00', 'Цифрова обробка інформації', 'проф. Половинко І.І.', 'ауд. 129/Т'],
+    ['2027-01-09', '09:00', 'Методи та технології інженерії даних', 'доц. Демків Л.С.', 'ауд. 204/Б'],
+  ],
+  'феп32': [
+    ['2026-12-22', '14:00', 'Методи та технології обчислень', 'доц. Мисюк Р.В.', 'к.к. № 11/Б'],
+    ['2027-01-04', '09:00', 'Методи та технології інженерії даних', 'доц. Демків Л.С.', 'ауд. 5/Б'],
+    ['2027-01-08', '09:00', 'Цифрова обробка інформації', 'проф. Половинко І.І.', 'ауд. 129/Т'],
+  ],
+  'феп33': [
+    ['2026-12-19', '09:00', 'Цифрова обробка інформації', 'проф. Половинко І.І.', 'ауд. 128/Т'],
+    ['2026-12-23', '14:00', 'Методи та технології обчислень', 'доц. Мисюк Р.В.', 'к.к. № 8/Б'],
+    ['2027-01-08', '09:00', 'Методи та технології інженерії даних', 'доц. Демків Л.С.', 'ауд. 204/Б'],
+  ],
+  'феп34': [
+    ['2026-12-21', '09:00', 'Програмування з використанням технологій GP GPU', 'ас. Парубочий В.О.', 'ауд. 204/Б'],
+    ['2027-01-04', '14:00', 'Методи та технології обчислень', 'доц. Мисюк Р.В.', 'к.к. № 11/Б'],
+    ['2027-01-08', '09:00', 'Архітектура ПЗ (ч.1)', 'ас. Прокопів Р.В.', 'к.к. № 14/Б'],
+  ],
+  'фем31': [
+    ['2026-12-22', '09:00', 'Фізична електроніка', 'доц. Бігун Р.І.', 'ауд. 3/Б'],
+    ['2027-01-05', '09:00', 'Теорія електромагнітного поля', 'проф. Лучечко А.П.', 'ауд. 407/Т'],
+    ['2027-01-09', '14:00', 'Мікропроцесорна техніка', 'доц. Рабик В.Г.', 'к.к. № 1/Т'],
+  ],
+  'фел31': [
+    ['2026-12-21', '09:00', 'Аналогова та цифрова схемотехніка', 'доц. Максимич В.М.', 'к.к. 106/Б'],
+    ['2027-01-04', '09:00', 'Електромеханічні системи автоматизації', 'доц. Кушлик М.О.', 'ауд. 407/Т'],
+    ['2027-01-08', '14:00', 'Цифрова обробка сигналів', 'доц. Слободзян Д.П.', 'ауд. 130/Т'],
+  ],
+  'фес31': [
+    ['2026-12-21', '09:00', 'Вебтехнології', 'ас. Жишкович А.В.', 'ауд. 3/Б'],
+    ['2027-01-04', '09:00', 'Основи паралельних і розподілених обчислень', 'доц. Шувар Р.Я.', 'ауд. 204/Б'],
+    ['2027-01-09', '09:00', "Комп'ютерна лінгвістика", 'проф. Кушнір О.С.', 'ауд. 213/Т'],
+  ],
+  // 4 КУРС
+  'фел41': [
+    ['2026-12-19', '09:00', 'Фізичні методи контролю параметрів матеріалів електроніки', 'доц. Кофлюк І.М.', 'ауд. 3/Б'],
+    ['2027-01-02', '09:00', 'САПР в електроніці', 'доц. Кухарський І.Й.', 'ауд. 3/Б'],
+    ['2027-01-08', '09:00', 'Прилади і пристрої квантової електроніки', 'доц. Костик Л.В.', 'ауд. 413/Т'],
+  ],
+  'фем41': [
+    ['2026-12-23', '09:00', 'Моделювання процесів та систем', 'проф. Лучечко А.П.', 'ауд. 407/Т'],
+    ['2027-01-05', '09:00', 'Твердотільна електроніка', 'проф. Павлик Б.В.', 'ауд. 130/Т'],
+    ['2027-01-09', '09:00', 'Оптоелектроніка', 'доц. Корчак Ю.М.', 'ауд. 130/Т'],
+  ],
+  'фес41': [
+    ['2026-12-22', '09:00', 'Управління ІТ проектами (Менеджмент)', 'доц. Ненчук Т.М.', 'к.к. № 11/Б'],
+    ['2027-01-05', '09:00', 'Системи нечіткої логіки', 'проф. Оленич І.Б.', 'к.к. № 10/Б'],
+    ['2027-01-08', '09:00', 'Теорія прийняття рішень', 'доц. Куньо І.М.', 'к.к. № 7/Т'],
+  ],
+  'феп41': [
+    ['2026-12-21', '09:00', 'Управління ІТ проектами', 'доц. Ненчук Т.М.', 'к.к. № 11/Б'],
+    ['2027-01-04', '09:00', 'Програмування вбудованих та конфігурованих систем', 'доц. Калівошка Б.М.', 'ауд. 313/Т'],
+    ['2027-01-08', '14:00', 'Операційні системи реального часу', 'доц. Павлик М.Р.', 'к.к. № 14/Б'],
+  ],
+  'феп42': [
+    ['2026-12-19', '09:00', 'Програмування вбудованих та конфігурованих систем', 'доц. Калівошка Б.М.', 'ауд. 407/Т'],
+    ['2027-01-02', '09:00', 'Управління ІТ проектами', 'доц. Ненчук Т.М.', 'к.к. № 11/Б'],
+    ['2027-01-09', '09:00', 'Операційні системи реального часу', 'доц. Павлик М.Р.', 'к.к. № 14/Б'],
+  ],
+  'феп43': [
+    ['2026-12-19', '09:00', 'DevOps', 'доц. Рабощ Р.В.', 'к.к. № 14/Б'],
+    ['2027-01-02', '09:00', "Хмарний комп'ютинг", 'ас. Ляшкевич М.Ю.', 'к.к. № 9/Б'],
+    ['2027-01-08', '09:00', 'Життєвий цикл ПЗ. Управління ІТ проектами', 'доц. Франів В.А.', 'ауд. 213/Т'],
+  ],
+  'феі41': [
+    ['2026-12-21', '09:00', 'Системи штучного інтелекту', 'доц. Грабовський В.А.', 'ауд. 122/Т'],
+    ['2027-01-07', '09:00', 'Інновації та підприємництво в ІТ галузі', 'доц. Катерняк І.Б.', 'ауд. 128/Т'],
+  ],
+  'феі42': [
+    ['2026-12-21', '09:00', 'Інновації та підприємництво в ІТ галузі', 'доц. Катерняк І.Б.', 'ауд. 130/Т'],
+    ['2027-01-07', '09:00', 'Системи штучного інтелекту', 'доц. Грабовський В.А.', 'ауд. 122/Т'],
+  ],
+  'феі43': [
+    ['2026-12-22', '09:00', 'Системи штучного інтелекту', 'доц. Грабовський В.А.', 'ауд. 122/Т'],
+    ['2027-01-08', '09:00', 'Інновації та підприємництво в ІТ галузі', 'доц. Катерняк І.Б.', 'ауд. 406/Т'],
+  ],
+  'феі44': [
+    ['2026-12-22', '09:00', 'Інновації та підприємництво в ІТ галузі', 'доц. Катерняк І.Б.', 'ауд. 130/Т'],
+    ['2027-01-08', '09:00', 'Системи штучного інтелекту', 'доц. Грабовський В.А.', 'ауд. 130/Т'],
+  ],
+  'феі45': [
+    ['2026-12-23', '09:00', 'Системи штучного інтелекту', 'доц. Грабовський В.А.', 'ауд. 122/Т'],
+    ['2027-01-09', '14:00', 'Інновації та підприємництво в ІТ галузі', 'доц. Катерняк І.Б.', 'ауд. 128/Т'],
+  ],
+  'феі46': [
+    ['2026-12-23', '09:00', 'Інновації та підприємництво в ІТ галузі', 'доц. Катерняк І.Б.', 'ауд. 130/Т'],
+    ['2027-01-08', '14:00', 'Системи штучного інтелекту', 'доц. Грабовський В.А.', 'ауд. 129/Т'],
+  ],
+};
+
+function normExamGroupKey(rawGroup) {
+  let s = String(rawGroup || '').trim().toLowerCase().replace(/[\s\-_]+/g, '');
+  if (!s) return '';
+  s = s
+    .replace(/^fep(\d+)([sc]?)$/, 'феп$1с')
+    .replace(/^fei(\d+)([sc]?)$/, 'феі$1с')
+    .replace(/^fel(\d+)([sc]?)$/, 'фел$1с')
+    .replace(/^fem(\d+)([sc]?)$/, 'фем$1с')
+    .replace(/^fes(\d+)([sc]?)$/, 'фес$1с');
+  const latToCyr = { a: 'а', c: 'с', e: 'е', i: 'і', m: 'м', o: 'о', x: 'х' };
+  s = s.replace(/[aceimox]/g, ch => latToCyr[ch] || ch);
+  const m = s.match(/^([а-яіїєґ]+\d+)с$/u);
+  if (m) s = m[1];
+  return s;
+}
+
+function getOfficialWinterExams(groupName) {
+  const key = normExamGroupKey(groupName);
+  const rows = EXAMS_2026_WINTER[key];
+  if (!rows) return [];
+  return rows.map(([isoDate, start, subject, teacher, room]) => {
+    const end = start === '14:00' ? '16:30' : '11:30';
+    return { isoDate, start, end, subject, teacher, room };
+  });
+}
+
+function dmyToIso(dmy) {
+  const [dd, mm, yyyy] = String(dmy || '').split('.');
+  if (!dd || !mm || !yyyy) return '';
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function isoToDmy(iso) {
+  const [yyyy, mm, dd] = String(iso || '').split('-');
+  if (!dd || !mm || !yyyy) return '';
+  return `${dd}.${mm}.${yyyy}`;
+}
+
+function weekdayUaLowerFromIso(iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return ["неділя", "понеділок", "вівторок", "середа", "четвер", "п'ятниця", "субота"][dt.getUTCDay()] || '';
+}
+
+function isInExamOrWinterBreak(isoDate) {
+  return Boolean(isoDate && isoDate >= EXAM_SESSION_START_ISO && isoDate <= WINTER_BREAK_END_ISO);
+}
+
+function applyExamSessionOverlay(rawSchedule, groupName, range = null) {
+  const officialExams = getOfficialWinterExams(groupName);
+  const hasOfficialExams = officialExams.length > 0;
+  const byIso = new Map();
+
+  // 1. Filter raw Dekanat days: strip ALL regular lessons during 2026-12-19 .. 2027-02-07
+  for (const day of (rawSchedule?.days || [])) {
+    const iso = dmyToIso(day.date);
+    if (!iso) continue;
+    if (isInExamOrWinterBreak(iso)) {
+      if (hasOfficialExams) {
+        // Official exam PDF replaces all Dekanat classes in this window
+        continue;
+      }
+      // Non-faculty group fallback: keep ONLY exam/consultation entries if Dekanat has any, drop regular lessons
+      const examSlots = [];
+      for (const slot of (day.slots || [])) {
+        const onlyExams = (slot.lessons || []).filter(l => /^(Екз|Конс)$/i.test(String(l.type || '').trim()));
+        if (onlyExams.length) examSlots.push({ ...slot, lessons: onlyExams });
+      }
+      if (examSlots.length) {
+        byIso.set(iso, { date: day.date, weekday: day.weekday, slots: examSlots });
+      }
+      continue;
+    }
+    // Dates < 2026-12-19 or >= 2027-02-08 (2nd semester!): keep untouched
+    byIso.set(iso, day);
+  }
+
+  const rangeStartIso = range?.sdate ? dmyToIso(range.sdate) : '';
+  const rangeEndIso = range?.edate ? dmyToIso(range.edate) : '';
+  const rangeTouchesBreak = !rangeStartIso || (rangeStartIso <= WINTER_BREAK_END_ISO && rangeEndIso >= EXAM_SESSION_START_ISO);
+
+  // 2. Inject official exams while we are still in or touching the winter exam/break window (<= 2027-02-07).
+  // Starting 2027-02-08 (2nd semester), rangeTouchesBreak is false -> pure 2nd-semester Dekanat schedule!
+  if (hasOfficialExams && rangeTouchesBreak) {
+    for (const ex of officialExams) {
+      const iso = ex.isoDate;
+      if (!byIso.has(iso)) {
+        byIso.set(iso, {
+          date: isoToDmy(iso),
+          weekday: weekdayUaLowerFromIso(iso),
+          slots: [],
+        });
+      }
+      const dayObj = byIso.get(iso);
+      dayObj.slots.push({
+        number: ex.start === '14:00' ? 4 : 1,
+        start: ex.start,
+        end: ex.end,
+        lessons: [{
+          subject: ex.subject,
+          type: 'Екз',
+          teacher: ex.teacher,
+          room: ex.room,
+          subgroup: null,
+          groupInfo: null,
+        }],
+      });
+    }
+  }
+
+  const sortedIsos = [...byIso.keys()].sort();
+  const days = sortedIsos.map(iso => byIso.get(iso));
+
+  let lastExamDate = EXAM_SESSION_DEFAULT_END_ISO;
+  if (hasOfficialExams) {
+    lastExamDate = officialExams[officialExams.length - 1].isoDate;
+  } else {
+    const fallbackExamIsos = sortedIsos.filter(iso => isInExamOrWinterBreak(iso));
+    if (fallbackExamIsos.length) lastExamDate = fallbackExamIsos[fallbackExamIsos.length - 1];
+  }
+
+  return {
+    group: rawSchedule?.group || groupName,
+    from: rawSchedule?.from || range?.sdate || null,
+    to: rawSchedule?.to || range?.edate || null,
+    days,
+    notPublished: rangeTouchesBreak ? false : Boolean(rawSchedule?.notPublished),
+    empty: rangeTouchesBreak ? false : Boolean(rawSchedule?.empty),
+    examSession: {
+      active: rangeTouchesBreak,
+      sessionStart: EXAM_SESSION_START_ISO,
+      breakEnd: WINTER_BREAK_END_ISO,
+      semesterStart: SECOND_SEMESTER_START_ISO,
+      hasOfficialExams,
+      lastExamDate,
+      allExams: rangeTouchesBreak ? officialExams : [],
+    },
+  };
+}
+
+async function getEffectiveGroupSchedule(group, range) {
+  const sIso = dmyToIso(range?.sdate);
+  const eIso = dmyToIso(range?.edate);
+  const officialExams = getOfficialWinterExams(group);
+  // Fast-path: if the entire requested range lies inside exam session + winter break (2026-12-19 .. 2027-02-07)
+  // and this group has official PDF exams, zero Dekanat classes are needed -> instant 0ms response!
+  if (officialExams.length > 0 && sIso >= EXAM_SESSION_START_ISO && eIso <= WINTER_BREAK_END_ISO) {
+    return applyExamSessionOverlay({ group, from: range.sdate, to: range.edate, days: [] }, group, range);
+  }
+  // Otherwise (e.g. range touches >= 2027-02-08 for 2nd semester, or non-faculty group), fetch Dekanat and overlay
+  try {
+    const raw = await getSchedule(group, range);
+    return applyExamSessionOverlay(raw, group, range);
+  } catch (err) {
+    if (officialExams.length > 0 && sIso <= WINTER_BREAK_END_ISO && eIso >= EXAM_SESSION_START_ISO) {
+      return applyExamSessionOverlay({ group, from: range?.sdate, to: range?.edate, days: [] }, group, range);
+    }
+    throw err;
+  }
+}
+
 function json(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
@@ -430,7 +885,7 @@ async function handleScheduleRoutes(request, env, ctx) {
       const sub = url.searchParams.get('sub') || 'all';
       const eng = url.searchParams.get('eng') || 'all';
       const range = getTwoWeekRange();
-      const cacheKey = `sched_cache:${group}:${range.sdate}_${range.edate}`;
+      const cacheKey = `sched_cache_v2:${group}:${range.sdate}_${range.edate}`;
       let sched = memoryScheduleCache.get(cacheKey)?.schedule;
       if (!sched) {
         const kv = env?.PREFS_KV;
@@ -442,10 +897,12 @@ async function handleScheduleRoutes(request, env, ctx) {
         }
       }
       if (!sched) {
-        sched = await getSchedule(group, range);
-        if (sched?.days?.length) {
+        sched = await getEffectiveGroupSchedule(group, range);
+        if (sched?.days) {
           memoryScheduleCache.set(cacheKey, { ts: Date.now(), schedule: sched });
         }
+      } else {
+        sched = applyExamSessionOverlay(sched, group, range);
       }
       const icsBody = buildIcsCalendar(group, sched, sub, eng);
       return new Response(icsBody, {
@@ -471,8 +928,8 @@ async function handleScheduleRoutes(request, env, ctx) {
 
       const kv = env?.PREFS_KV;
       const cleanGroup = String(group).trim();
-      const cacheKey = `sched_cache:${cleanGroup}:${range.sdate}_${range.edate}`;
-      const fallbackKey = `sched_fallback:${cleanGroup}`;
+      const cacheKey = `sched_cache_v2:${cleanGroup}:${range.sdate}_${range.edate}`;
+      const fallbackKey = `sched_fallback_v2:${cleanGroup}`;
 
       // 1. Instant RAM Cache (0ms latency)
       const FRESH_TTL_MS = 900000;
@@ -495,6 +952,7 @@ async function handleScheduleRoutes(request, env, ctx) {
       }
 
       if (cachedEntry && cachedEntry.schedule && (Date.now() - (cachedEntry.ts || 0) < FRESH_TTL_MS)) {
+        cachedEntry.schedule = applyExamSessionOverlay(cachedEntry.schedule, cleanGroup, range);
         memoryScheduleCache.set(cacheKey, cachedEntry);
         return json(cachedEntry.schedule, 200, {
           'Cache-Control': 'public, max-age=600',
@@ -506,9 +964,9 @@ async function handleScheduleRoutes(request, env, ctx) {
       let dekanatReachable = false;
       let lastErr = null;
       try {
-        fresh = await getSchedule(cleanGroup, range);
+        fresh = await getEffectiveGroupSchedule(cleanGroup, range);
         dekanatReachable = true;
-        if (fresh && Array.isArray(fresh.days) && fresh.days.length > 0) {
+        if (fresh && Array.isArray(fresh.days) && (fresh.days.length > 0 || !fresh.notPublished)) {
           const entryObj = { ts: Date.now(), schedule: fresh };
           memoryScheduleCache.set(cacheKey, entryObj);
           memoryScheduleCache.set(fallbackKey, entryObj);
@@ -531,7 +989,7 @@ async function handleScheduleRoutes(request, env, ctx) {
         dekanatReachable = false;
       }
 
-      // If Dekanat was reachable and responded with 0 days (e.g. holidays or group has no published schedule):
+      // If Dekanat was reachable and responded with 0 days outside exam/break period:
       if (dekanatReachable && (!fresh || !Array.isArray(fresh.days) || fresh.days.length === 0)) {
         return json({
           group: cleanGroup,
@@ -548,7 +1006,7 @@ async function handleScheduleRoutes(request, env, ctx) {
       // If Dekanat is unreachable (failed network/timeout), fall back to cached copy:
       if (cachedEntry && cachedEntry.schedule && cachedEntry.schedule.days?.length > 0) {
         return json({
-          ...cachedEntry.schedule,
+          ...applyExamSessionOverlay(cachedEntry.schedule, cleanGroup, range),
           _isStaleFallback: true,
           _cachedAt: cachedEntry.ts || null
         }, 200, {
@@ -561,7 +1019,7 @@ async function handleScheduleRoutes(request, env, ctx) {
         const fb = memoryScheduleCache.get(fallbackKey);
         if (fb && fb.schedule && fb.schedule.days?.length > 0) {
           return json({
-            ...fb.schedule,
+            ...applyExamSessionOverlay(fb.schedule, cleanGroup, range),
             _isStaleFallback: true,
             _cachedAt: fb.ts || null
           }, 200, {
@@ -578,7 +1036,7 @@ async function handleScheduleRoutes(request, env, ctx) {
             const fb = JSON.parse(rawFb);
             if (fb && fb.schedule && fb.schedule.days?.length > 0) {
               return json({
-                ...fb.schedule,
+                ...applyExamSessionOverlay(fb.schedule, cleanGroup, range),
                 _isStaleFallback: true,
                 _cachedAt: fb.ts || null
               }, 200, {
@@ -4052,9 +4510,13 @@ export default {
       let s = String(full).trim(), rank = "";
       for (const [long, short] of TEACHER_RANKS) {
         if (s.toLowerCase().startsWith(long)) { rank = short; s = s.slice(long.length).trim(); break; }
+        if (s.toLowerCase().startsWith(short)) { rank = short; s = s.slice(short.length).trim(); break; }
       }
       const parts = s.split(/\s+/).filter(Boolean);
-      if (parts.length >= 2) s = parts[0] + " " + parts.slice(1).map(p => p[0].toUpperCase() + ".").join("");
+      if (parts.length >= 2) {
+        const initials = parts.slice(1).map(p => p.includes(".") ? p.toUpperCase() : (p[0].toUpperCase() + ".")).join("");
+        s = parts[0] + " " + initials;
+      }
       return (rank ? rank + " " : "") + s;
     };
 
@@ -4083,15 +4545,15 @@ export default {
         totalLessons += list.length;
         byDate[`${yyyy}-${mm}-${dd}`] = list;
       }
-      return { byDate, engTeachers: [...engSet], hasSubgroups, totalLessons };
+      return { byDate, engTeachers: [...engSet], hasSubgroups, totalLessons, examSession: raw?.examSession || null };
     };
 
     
     const loadGroupSchedule = async (group) => {
-      const key = `sched:${group}`;
-      const fallbackKey = `sched_fallback:${group}`;
+      const key = `sched_v2:${group}`;
+      const fallbackKey = `sched_fallback_v2:${group}`;
       const range = getTwoWeekRange();
-      const memKey = `sched_cache:${group}:${range.sdate}_${range.edate}`;
+      const memKey = `sched_cache_v2:${group}:${range.sdate}_${range.edate}`;
 
       // 1. Instant RAM Cache check (0ms)
       if (memoryScheduleCache.has(memKey)) {
@@ -4109,15 +4571,17 @@ export default {
           const c = await KV.get(key);
           if (c) {
             const parsed = JSON.parse(c);
-            memoryScheduleCache.set(memKey, { ts: Date.now(), normalized: parsed });
-            return parsed;
+            if (parsed?.examSession) {
+              memoryScheduleCache.set(memKey, { ts: Date.now(), normalized: parsed });
+              return parsed;
+            }
           }
         } catch {}
       }
 
       try {
-        const raw = await getSchedule(group, range);
-        if (raw && Array.isArray(raw.days) && raw.days.length > 0) {
+        const raw = await getEffectiveGroupSchedule(group, range);
+        if (raw && Array.isArray(raw.days) && (raw.days.length > 0 || !raw.notPublished)) {
           const info = normalizeSchedule(raw);
           memoryScheduleCache.set(memKey, { ts: Date.now(), schedule: raw, normalized: info });
           if (KV && !checkKvBlocked()) {
@@ -4142,8 +4606,9 @@ export default {
           if (fb) {
             const parsed = JSON.parse(fb);
             if (parsed?.schedule) {
-              const info = normalizeSchedule(parsed.schedule);
-              memoryScheduleCache.set(memKey, { ts: Date.now(), schedule: parsed.schedule, normalized: info });
+              const overlaid = applyExamSessionOverlay(parsed.schedule, group, range);
+              const info = normalizeSchedule(overlaid);
+              memoryScheduleCache.set(memKey, { ts: Date.now(), schedule: overlaid, normalized: info });
               return info;
             }
           }
@@ -4245,7 +4710,7 @@ export default {
     
     const getInfoFor = async (uid, prefs) => {
       const info = await loadGroupSchedule(prefs.group);
-      if (prefs.eng && prefs.eng !== "all" && !info.engTeachers.includes(prefs.eng)) {
+      if (info.engTeachers.length > 0 && prefs.eng && prefs.eng !== "all" && !info.engTeachers.includes(prefs.eng)) {
         const match = info.engTeachers.find(t => t.includes(prefs.eng));
         prefs.eng = match || "all";
         await setPrefs(uid, prefs);
@@ -4261,7 +4726,7 @@ export default {
 
     const subLabel = (s) => s === "1" ? "Підгрупа 1" : s === "2" ? "Підгрупа 2" : "Всі";
     const engLabel = (e) => (!e || e === "all") ? "Всі" : shortTeacher(e);
-    const typeEmoji = (type) => ({ "Л": "📖", "Лаб": "🔬", "ПрС": "✏️" })[type] || "📚";
+    const typeEmoji = (type) => ({ "Л": "📖", "Лаб": "🔬", "ПрС": "✏️", "Екз": "🎓", "Конс": "💬" })[type] || "📚";
 
     const filterLessons = (lessons, prefs) => lessons.filter(l => {
       if (prefs.subgroup && prefs.subgroup !== "all" && l.group && String(l.group) !== String(prefs.subgroup)) return false;
@@ -4269,10 +4734,58 @@ export default {
       return true;
     });
 
-    const formatOneDayBlock = (d, info, prefs) => {
-      const lessons = filterLessons(info.byDate[isoOf(d)] || [], prefs);
-      const header = `*${esc(dateLabel(d))}* · _${esc(getWeekParity(d))}_`;
-      if (!lessons.length) return `${header}\n\n_Пар немає_ 🎉`;
+    const getLastExamIsoForInfo = (info, groupName) => {
+      if (info?.examSession?.lastExamDate) return info.examSession.lastExamDate;
+      const official = getOfficialWinterExams(groupName);
+      if (official.length) return official[official.length - 1].isoDate;
+      return EXAM_SESSION_DEFAULT_END_ISO;
+    };
+
+    const getNextExamAfter = (isoDate, info, groupName) => {
+      const list = info?.examSession?.allExams?.length ? info.examSession.allExams : getOfficialWinterExams(groupName);
+      return list.find(ex => ex.isoDate > isoDate) || null;
+    };
+
+    const formatIsoDateHuman = (isoDate) => {
+      const [y, m, d] = isoDate.split("-").map(Number);
+      const dt = new Date(Date.UTC(y, m - 1, d));
+      return `${UA_DAYS[dt.getUTCDay()]}, ${d} ${UA_MONTHS[m - 1]}`;
+    };
+
+    const formatOneDayBlock = (d, info, prefs, compactEmpty = false) => {
+      const dIso = isoOf(d);
+      const lessons = filterLessons(info.byDate[dIso] || [], prefs);
+      const inBreak = isInExamOrWinterBreak(dIso);
+      const lastExamIso = getLastExamIsoForInfo(info, prefs?.group);
+      const isVacation = inBreak && dIso > lastExamIso;
+      const isExamSession = inBreak && dIso <= lastExamIso;
+      const header = inBreak
+        ? `*${esc(dateLabel(d))}* · _${isVacation ? "Канікули" : "Екзаменаційна сесія"}_`
+        : `*${esc(dateLabel(d))}* · _${esc(getWeekParity(d))}_`;
+
+      if (!lessons.length) {
+        if (isVacation) {
+          return compactEmpty
+            ? `${header}\n❄️ _Зимові канікули до 8 лютого_`
+            : `${header}\n\n❄️ *Зимові канікули\\!*\n_Усі іспити складено\\. Відпочивай — 2\\-й семестр розпочнеться 8 лютого\\._`;
+        }
+        if (isExamSession) {
+          if (compactEmpty) {
+            return `${header}\n📚 _Іспитів немає — підготовка до сесії_`;
+          }
+          const nextEx = getNextExamAfter(dIso, info, prefs?.group);
+          let msg = `${header}\n\n📚 _У цей день іспитів немає — час на підготовку\\._`;
+          if (nextEx) {
+            msg += `\n\n⏭ *Наступний іспит:*\n` +
+              `🗓 *${esc(formatIsoDateHuman(nextEx.isoDate))}* о *${esc(nextEx.start)}*\n` +
+              `🎓 *${esc(nextEx.subject)}*\n` +
+              (nextEx.room ? `🏛 ${esc(nextEx.room)}\n` : "") +
+              (nextEx.teacher ? `👤 ${esc(nextEx.teacher)}` : "");
+          }
+          return msg.trim();
+        }
+        return `${header}\n\n_Пар немає_ 🎉`;
+      }
 
       const slots = new Map();
       for (const l of lessons) { if (!slots.has(l.start)) slots.set(l.start, []); slots.get(l.start).push(l); }
@@ -4295,24 +4808,79 @@ export default {
     };
 
     const formatDay = (d, info, prefs) => {
+      const dIso = isoOf(d);
       const dow = d.getUTCDay();
-      const has = (info.byDate[isoOf(d)] || []).length > 0;
+      const has = (info.byDate[dIso] || []).length > 0;
+      if (isInExamOrWinterBreak(dIso)) {
+        return formatOneDayBlock(d, info, prefs, false);
+      }
       if ((dow === 0 || dow === 6) && !has) return `*${esc(dateLabel(d))}* · _${esc(getWeekParity(d))}_\n\n🏖 _Вихідний\\! Відпочивай\\._`;
-      return formatOneDayBlock(d, info, prefs);
+      return formatOneDayBlock(d, info, prefs, false);
     };
 
     const formatWeek = (mon, info, prefs) => {
-      let out = `🗓 *Тиждень з ${esc(mon.getUTCDate() + " " + UA_MONTHS[mon.getUTCMonth()])} · ${esc(getWeekParity(mon))}*\n`;
+      const monIso = isoOf(mon);
+      const sunIso = isoOf(addDays(mon, 6));
+      const lastExamIso = getLastExamIsoForInfo(info, prefs?.group);
+      const weekInBreak = monIso <= WINTER_BREAK_END_ISO && sunIso >= EXAM_SESSION_START_ISO;
+      const wholeWeekVacation = monIso > lastExamIso && sunIso <= WINTER_BREAK_END_ISO;
+
+      let out = `🗓 *Тиждень з ${esc(mon.getUTCDate() + " " + UA_MONTHS[mon.getUTCMonth()])} · ${weekInBreak ? (wholeWeekVacation ? "Зимові канікули" : "Екзаменаційна сесія") : esc(getWeekParity(mon))}*\n`;
       out += `_Група: ${esc(prefs.group)} · Підгр\\.: ${esc(subLabel(prefs.subgroup))} · Англ\\.: ${esc(engLabel(prefs.eng))}_\n`;
       out += "─".repeat(20) + "\n\n";
-      if (info.totalLessons === 0) out += `📭 _Деканат ще не опублікував розклад цієї групи на ці два тижні_\n\n`;
+
+      if (wholeWeekVacation) {
+        out += `❄️ *Зимові канікули\\!*\n` +
+          `Усі іспити зимової сесії позаду 🎉\n` +
+          `Відпочивай та набирайся сил — *2\\-й семестр розпочнеться 8 лютого*\\.`;
+        return out.trim();
+      }
+
+      if (info.totalLessons === 0 && !weekInBreak) {
+        out += `📭 _Деканат ще не опублікував розклад цієї групи на ці два тижні_\n\n`;
+      }
       for (let i = 0; i < 7; i++) {
         const day = addDays(mon, i);
         if (i >= 5 && !(info.byDate[isoOf(day)] || []).length) continue; 
-        out += formatOneDayBlock(day, info, prefs) + "\n\n";
+        out += formatOneDayBlock(day, info, prefs, true) + "\n\n";
       }
       out = out.trim();
       return out.length > 3900 ? out.slice(0, 3900) + "\n\n_…розклад задовгий, решту дивись на сайті_" : out;
+    };
+
+    const formatExams = (todayDate, info, prefs) => {
+      const todayIso = isoOf(todayDate);
+      const exams = info?.examSession?.allExams?.length ? info.examSession.allExams : getOfficialWinterExams(prefs?.group);
+      let out = `🎓 *Розклад зимової сесії 2026/2027*\n` +
+        `_Група: ${esc(prefs.group)}_\n` +
+        `─`.repeat(22) + `\n\n`;
+
+      if (!exams.length) {
+        out += `📭 _Для групи ${esc(prefs.group)} іспитів у списку бакалаврату факультету електроніки не знайдено\\._\n` +
+          `_2\\-й семестр розпочнеться 8 лютого\\._`;
+        return out;
+      }
+
+      let passedCount = 0;
+      for (let i = 0; i < exams.length; i++) {
+        const ex = exams[i];
+        const isPast = ex.isoDate < todayIso;
+        const isTodayEx = ex.isoDate === todayIso;
+        if (isPast) passedCount++;
+        const statusIcon = isTodayEx ? "🔥 *СЬОГОДНІ* · " : (isPast ? "✅ " : "📌 ");
+        out += `${statusIcon}*${i + 1}\\. ${esc(formatIsoDateHuman(ex.isoDate))}* · *${esc(ex.start)}*\n`;
+        out += `   🎓 *${esc(ex.subject)}*\n`;
+        if (ex.room) out += `   ┣ 🏛 ${esc(ex.room)}\n`;
+        if (ex.teacher) out += `   ┗ 👤 ${esc(ex.teacher)}\n\n`;
+      }
+
+      const lastExamIso = exams[exams.length - 1].isoDate;
+      if (todayIso > lastExamIso && todayIso <= WINTER_BREAK_END_ISO) {
+        out += `❄️ *Усі іспити складено\\!* Канікули тривають до *7 лютого*, початок 2\\-го семестру — *8 лютого*\\.`;
+      } else {
+        out += `❄️ _Після останнього іспиту \\(${esc(isoToDmy(lastExamIso))}\\) починаються канікули до 8 лютого \\(старт 2\\-го семестру\\)\\._`;
+      }
+      return out.trim();
     };
 
     const formatNow = (todayDate, info, prefs) => {
@@ -4346,6 +4914,22 @@ export default {
         `─`.repeat(22) + `\n\n`;
 
       if (!uniqueLessons.length) {
+        if (isInExamOrWinterBreak(todayIso)) {
+          const lastExamIso = getLastExamIsoForInfo(info, prefs?.group);
+          if (todayIso > lastExamIso) {
+            return header + `❄️ *Зараз зимові канікули\\!*\nУсі іспити позаду 🎉 Навчання у 2\\-му семестрі розпочнеться *8 лютого*\\.`;
+          }
+          const nextEx = getNextExamAfter(todayIso, info, prefs?.group);
+          let out = header + `📚 *Сьогодні іспитів немає\\!*\nТриває екзаменаційна сесія — час на підготовку\\.`;
+          if (nextEx) {
+            out += `\n\n⏭ *Наступний іспит:*\n` +
+              `🗓 *${esc(formatIsoDateHuman(nextEx.isoDate))}* о *${esc(nextEx.start)}*\n` +
+              `🎓 *${esc(nextEx.subject)}*\n` +
+              (nextEx.room ? `🏛 ${esc(nextEx.room)}\n` : "") +
+              (nextEx.teacher ? `👤 ${esc(nextEx.teacher)}` : "");
+          }
+          return out.trim();
+        }
         const dow = todayDate.getUTCDay();
         if (dow === 0 || dow === 6) {
           return header + `🏖 *Сьогодні вихідний\\!*\nЗанять немає, насолоджуйтесь відпочинком 🎉`;
@@ -4372,39 +4956,41 @@ export default {
       }
 
       if (currentLesson) {
+        const isEx = currentLesson.type === "Екз";
         const leftMins = toMins(currentLesson.end) - nowMinutes;
         let out = header;
-        out += `🟢 *ЗАРАЗ ТРИВАЄ ПАРА:*\n`;
-        out += `📖 *${esc(currentLesson.title)}*${currentLesson.typeLabel ? ` _\\(${esc(currentLesson.typeLabel)}\\)_` : ""}\n`;
+        out += isEx ? `🟢 *ЗАРАЗ ТРИВАЄ ІСПИТ:*\n` : `🟢 *ЗАРАЗ ТРИВАЄ ПАРА:*\n`;
+        out += `${typeEmoji(currentLesson.type)} *${esc(currentLesson.title)}*${currentLesson.typeLabel ? ` _\\(${esc(currentLesson.typeLabel)}\\)_` : ""}\n`;
         out += `🕐 Час: *${esc(currentLesson.start)} — ${esc(currentLesson.end)}*\n`;
         if (currentLesson.room) out += `🏛 Аудиторія: *${esc(currentLesson.room)}*\n`;
         if (currentLesson.teacher) out += `👨‍🏫 Викладач: *${esc(currentLesson.teacher)}*\n`;
         out += `⏳ Залишилось: *${leftMins} хв\\.*\n\n`;
 
         if (nextLesson) {
-          out += `🔜 *Наступна пара \\(${esc(nextLesson.start)} — ${esc(nextLesson.end)}\\):*\n`;
-          out += `📖 *${esc(nextLesson.title)}*${nextLesson.typeLabel ? ` _\\(${esc(nextLesson.typeLabel)}\\)_` : ""}\n`;
-          if (nextLesson.room) out += `🏛 Ауд\\.: *${esc(nextLesson.room)}* `;
+          out += `🔜 *Наступне заняття \\(${esc(nextLesson.start)} — ${esc(nextLesson.end)}\\):*\n`;
+          out += `${typeEmoji(nextLesson.type)} *${esc(nextLesson.title)}*${nextLesson.typeLabel ? ` _\\(${esc(nextLesson.typeLabel)}\\)_` : ""}\n`;
+          if (nextLesson.room) out += `🏛 ${esc(nextLesson.room)} `;
           if (nextLesson.teacher) out += `· 👤 ${esc(nextLesson.teacher)}`;
           out += `\n`;
         } else {
-          out += `🎉 *Це остання пара на сьогодні\\!*`;
+          out += isEx ? `🍀 *Успішного складання іспиту\\!*` : `🎉 *Це остання пара на сьогодні\\!*`;
         }
         return out.trim();
       }
 
       if (nextLesson) {
+        const isEx = nextLesson.type === "Екз";
         const untilMins = toMins(nextLesson.start) - nowMinutes;
         let out = header;
         if (nowMinutes < toMins(uniqueLessons[0].start)) {
-          out += `🌅 *Пари ще не почалися\\!*\n`;
-          out += `⏳ До початку першої пари: *${untilMins} хв\\.*\n\n`;
+          out += isEx ? `🎓 *Сьогодні іспит\\!*\n` : `🌅 *Пари ще не почалися\\!*\n`;
+          out += `⏳ До початку: *${untilMins} хв\\.*\n\n`;
         } else {
           out += `☕️ *Зараз перерва\\!*\n`;
-          out += `⏳ До наступної пари: *${untilMins} хв\\.*\n\n`;
+          out += `⏳ До початку: *${untilMins} хв\\.*\n\n`;
         }
-        out += `🔜 *Найближча пара \\(${esc(nextLesson.start)} — ${esc(nextLesson.end)}\\):*\n`;
-        out += `📖 *${esc(nextLesson.title)}*${nextLesson.typeLabel ? ` _\\(${esc(nextLesson.typeLabel)}\\)_` : ""}\n`;
+        out += `🔜 *${isEx ? "Іспит" : "Найближча пара"} \\(${esc(nextLesson.start)} — ${esc(nextLesson.end)}\\):*\n`;
+        out += `${typeEmoji(nextLesson.type)} *${esc(nextLesson.title)}*${nextLesson.typeLabel ? ` _\\(${esc(nextLesson.typeLabel)}\\)_` : ""}\n`;
         if (nextLesson.room) out += `🏛 Аудиторія: *${esc(nextLesson.room)}*\n`;
         if (nextLesson.teacher) out += `👨‍🏫 Викладач: *${esc(nextLesson.teacher)}*\n`;
         return out.trim();
@@ -4415,13 +5001,16 @@ export default {
       tomorrowLessons.sort((a, b) => toMins(a.start) - toMins(b.start));
 
       let out = header;
-      out += `🎉 *На сьогодні всі пари закінчилися\\!*\n`;
-      out += `Можна відпочивати та набиратися сил 🛋\n\n`;
+      const hadExamToday = uniqueLessons.some(l => l.type === "Екз");
+      out += hadExamToday
+        ? `🎉 *Сьогоднішній іспит завершено\\!*\nМожна перепочити та набиратися сил 🛋\n\n`
+        : `🎉 *На сьогодні всі пари закінчилися\\!*\nМожна відпочивати та набиратися сил 🛋\n\n`;
 
       if (tomorrowLessons.length) {
         const first = tomorrowLessons[0];
-        out += `📅 *Перша пара завтра \\(${esc(first.start)}\\):*\n`;
-        out += `📖 *${esc(first.title)}*${first.room ? ` \\(ауд\\. ${esc(first.room)}\\)` : ""}`;
+        const roomTxt = first.room ? (/^(ауд|к\.к\.)/i.test(first.room) ? first.room : `ауд. ${first.room}`) : "";
+        out += `📅 *${first.type === "Екз" ? "Іспит завтра" : "Перша пара завтра"} \\(${esc(first.start)}\\):*\n`;
+        out += `${typeEmoji(first.type)} *${esc(first.title)}*${roomTxt ? ` \\(${esc(roomTxt)}\\)` : ""}`;
       }
       return out.trim();
     };
@@ -5528,11 +6117,19 @@ const editPlain = (chatId, msgId, text, reply_markup) =>
         `Натискай кнопки нижче — і розклад одразу тут 👇`,
     };
 
-    const menuText = (prefs) =>
-      `📋 *Розклад ${esc(prefs.group)}*\n\n` +
-      `_${esc(subLabel(prefs.subgroup))} · Англ\\.: ${esc(engLabel(prefs.eng))}_\n` +
-      `🗓 Зараз: *${esc(getWeekParity(today))}*\n\n` +
-      `Обери що показати 👇`;
+    const menuText = (prefs) => {
+      const tIso = isoOf(today);
+      const inBreak = isInExamOrWinterBreak(tIso);
+      const official = getOfficialWinterExams(prefs?.group);
+      const lastExam = official.length ? official[official.length - 1].isoDate : EXAM_SESSION_DEFAULT_END_ISO;
+      const statusLine = inBreak
+        ? (tIso > lastExam ? `❄️ Зараз: *Зимові канікули \\(до 8 лютого\\)*` : `🎓 Зараз: *Зимова екзаменаційна сесія*`)
+        : `🗓 Зараз: *${esc(getWeekParity(today))}*`;
+      return `📋 *Розклад ${esc(prefs.group)}*\n\n` +
+        `_${esc(subLabel(prefs.subgroup))} · Англ\\.: ${esc(engLabel(prefs.eng))}_\n` +
+        `${statusLine}\n\n` +
+        `Обери що показати 👇`;
+    };
 
     
     
@@ -5541,31 +6138,37 @@ const editPlain = (chatId, msgId, text, reply_markup) =>
     const backRow = (to) => [{ text: "⬅️ Назад", callback_data: to }];
 
     const kb = {
-      main: (prefs) => ({
-        inline_keyboard: [
-          [
-            { text: "⚡️ Зараз / Наступна", callback_data: "sched:now" },
+      main: (prefs) => {
+        const showExamsBtn = isInExamOrWinterBreak(isoOf(today)) && getOfficialWinterExams(prefs?.group).length > 0;
+        return {
+          inline_keyboard: [
+            [
+              { text: "⚡️ Зараз / Наступна", callback_data: "sched:now" },
+            ],
+            ...(showExamsBtn ? [[
+              { text: "🎓 Розклад іспитів", callback_data: "sched:exams" },
+            ]] : []),
+            [
+              { text: "📌 Сьогодні",  callback_data: "sched:today"    },
+              { text: "📍 Завтра",    callback_data: "sched:tomorrow"  },
+            ],
+            [
+              { text: "📅 Цей тиждень",   callback_data: "sched:week"     },
+              { text: "📆 Наст. тиждень", callback_data: "sched:nextweek" },
+            ],
+            [
+              { text: "📊 Мої бали", callback_data: "dekanat:menu" },
+              { text: "🔗 Прив'язати сайт", callback_data: "link:site" },
+            ],
+            [
+              { text: `⚙️ ${prefs?.group ?? "Налаштування"} · ${subLabel(prefs?.subgroup ?? "all")}`, callback_data: "settings:menu" },
+            ],
+            [
+              { text: "📱 Відкрити додаток", web_app: { url: SITE_URL } },
+            ],
           ],
-          [
-            { text: "📌 Сьогодні",  callback_data: "sched:today"    },
-            { text: "📍 Завтра",    callback_data: "sched:tomorrow"  },
-          ],
-          [
-            { text: "📅 Цей тиждень",   callback_data: "sched:week"     },
-            { text: "📆 Наст. тиждень", callback_data: "sched:nextweek" },
-          ],
-          [
-            { text: "📊 Мої бали", callback_data: "dekanat:menu" },
-            { text: "🔗 Прив'язати сайт", callback_data: "link:site" },
-          ],
-          [
-            { text: `⚙️ ${prefs?.group ?? "Налаштування"} · ${subLabel(prefs?.subgroup ?? "all")}`, callback_data: "settings:menu" },
-          ],
-          [
-            { text: "📱 Відкрити додаток", web_app: { url: SITE_URL } },
-          ],
-        ],
-      }),
+        };
+      },
 
       nowKb: () => ({
         inline_keyboard: [
@@ -6073,7 +6676,7 @@ const editPlain = (chatId, msgId, text, reply_markup) =>
       }
       const next = { ...(prefs ?? {}), group, subgroup: "all", eng: "all" };
       delete next.await_group; delete next.group_options;
-      if (info.totalLessons === 0) {
+      if (info.totalLessons === 0 && !isInExamOrWinterBreak(isoOf(today))) {
         await send(chatId, `📭 _Деканат ще не опублікував розклад групи ${esc(group)} на ці два тижні\\. Я все одно її запам'ятаю\\._`, null);
       }
       if (fromUser) {
@@ -6139,11 +6742,12 @@ const editPlain = (chatId, msgId, text, reply_markup) =>
           text = formatNow(today, info, prefs);
           await show(text, kb.nowKb());
           return new Response("OK");
-        } else if (data === "sched:today")    text = formatDay(today, info, prefs);
-        else if (data === "sched:tomorrow") text = formatDay(tomorrow, info, prefs);
-        else if (data === "sched:week")     text = formatWeek(mondayOf(today), info, prefs);
-        else if (data === "sched:nextweek") text = formatWeek(addDays(mondayOf(today), 7), info, prefs);
-        else                                text = menuText(prefs);
+        } else if (data === "sched:exams")    text = formatExams(today, info, prefs);
+        else if (data === "sched:today")      text = formatDay(today, info, prefs);
+        else if (data === "sched:tomorrow")   text = formatDay(tomorrow, info, prefs);
+        else if (data === "sched:week")       text = formatWeek(mondayOf(today), info, prefs);
+        else if (data === "sched:nextweek")   text = formatWeek(addDays(mondayOf(today), 7), info, prefs);
+        else                                  text = menuText(prefs);
         await show(text, kb.main(prefs));
         return new Response("OK");
       }
@@ -6770,16 +7374,25 @@ if (data === "link:site") {
     }
 
     
-    if (/^\/(today|tomorrow|week|nextweek)\b/.test(text)) {
+    if (/^\/(today|tomorrow|week|nextweek|exams|ispyty)\b/.test(text)) {
       let info;
       try { info = await getInfoFor(userId, prefs); }
       catch { await send(chatId, SCHEDULE_ERROR, kb.main(prefs)); return new Response("OK"); }
       let out;
-      if (text.startsWith("/today"))         out = formatDay(today, info, prefs);
-      else if (text.startsWith("/tomorrow")) out = formatDay(tomorrow, info, prefs);
-      else if (text.startsWith("/nextweek")) out = formatWeek(addDays(mondayOf(today), 7), info, prefs);
-      else                                   out = formatWeek(mondayOf(today), info, prefs);
+      if (text.startsWith("/exams") || text.startsWith("/ispyty")) out = formatExams(today, info, prefs);
+      else if (text.startsWith("/today"))         out = formatDay(today, info, prefs);
+      else if (text.startsWith("/tomorrow"))      out = formatDay(tomorrow, info, prefs);
+      else if (text.startsWith("/nextweek"))      out = formatWeek(addDays(mondayOf(today), 7), info, prefs);
+      else                                        out = formatWeek(mondayOf(today), info, prefs);
       await send(chatId, out, kb.main(prefs));
+      return new Response("OK");
+    }
+
+    if (/^(іспити|екзамени|сесія|розклад іспитів|мої іспити)$/i.test(text)) {
+      let info;
+      try { info = await getInfoFor(userId, prefs); }
+      catch { await send(chatId, SCHEDULE_ERROR, kb.main(prefs)); return new Response("OK"); }
+      await send(chatId, formatExams(today, info, prefs), kb.main(prefs));
       return new Response("OK");
     }
 
