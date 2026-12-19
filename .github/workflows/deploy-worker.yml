@@ -6,6 +6,9 @@ on:
       - main
     paths:
       - 'worker.js'
+      - '*.mjs'
+      - 'system.sql'
+      - '*.test.cjs'
       - 'wrangler.toml'
       - '.github/workflows/deploy-worker.yml'
   workflow_dispatch:
@@ -18,8 +21,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Test grade checks and personal study plans
-        run: node --test grade-queue.test.cjs study-plan.test.cjs
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - name: Test grades, access control, telemetry and PWA
+        run: node --test *.test.cjs
 
       - name: Check Cloudflare API Token
         id: check_token
@@ -38,5 +44,8 @@ jobs:
         uses: cloudflare/wrangler-action@v3
         with:
           wranglerVersion: "4.143.0"
+          command: |
+            d1 execute sitetg-system --remote --file=system.sql --yes
+            deploy --keep-vars
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

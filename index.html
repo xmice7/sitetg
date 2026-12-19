@@ -136,314 +136,8 @@
         window.fbUpdateUserLastSeen = async () => {};
         window.fbUnlinkUser = async () => false;
         window.fbUnlinkDevice = async () => false;
-        window.fbGetDekanatState = async () => null;
-        window.fbSaveDekanatState = async () => false;
     </script>
-    <script type="module">
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-        import { getFirestore, doc, getDoc, setDoc, deleteDoc, collection, getDocs } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
-        const firebaseConfig = {
-            apiKey: "AIzaSyBH8JKNOBWTjxSIiHNVI8LiwK8u9sPyVTo",
-            authDomain: "telegram-xmice.firebaseapp.com",
-            projectId: "telegram-xmice",
-            storageBucket: "telegram-xmice.firebasestorage.app",
-            messagingSenderId: "553560381893",
-            appId: "1:553560381893:web:827226c033a1f19b8893ac"
-        };
-        const app = initializeApp(firebaseConfig);
-        const db  = getFirestore(app);
-
-        window.fbGetAnnouncement = async (groupId='fep13') => {
-            try { const snap = await getDoc(doc(db,groupId,"announcement")); return snap.exists()?snap.data():null; }
-            catch(e) { console.error("Firebase read:",e); return null; }
-        };
-        window.fbGetAdmin = async (groupId='fep13') => {
-            try { const snap = await getDoc(doc(db,groupId,"admin")); return snap.exists()?snap.data():{}; }
-            catch(e) { console.error("Firebase admin read:",e); return {}; }
-        };
-        window.fbSetAdmin = async (groupId='fep13', data) => {
-            try { await setDoc(doc(db,groupId,"admin"),data); return true; }
-            catch(e) { console.error("Firebase admin write:",e); return false; }
-        };
-        window.fbIncrementView = async (groupId='fep13') => {
-            try {
-                const ref = doc(db,groupId,"stats");
-                const today = new Date().toISOString().slice(0,10);
-                const snap = await getDoc(ref);
-                const d = snap.exists()?snap.data():{total:0,todayDate:'',todayCount:0,history:{}};
-                const isToday = d.todayDate === today;
-                const newTodayCount = isToday?(d.todayCount||0)+1:1;
-                const history = d.history||{};
-                history[today] = newTodayCount;
-                const keys = Object.keys(history).sort();
-                if(keys.length>14) delete history[keys[0]];
-                await setDoc(ref,{ total:(d.total||0)+1, todayDate:today, todayCount:newTodayCount, history });
-            } catch(e) {}
-        };
-        window.fbGetStats = async (groupId='fep13') => {
-            try {
-                const snap = await getDoc(doc(db,groupId,"stats"));
-                if(!snap.exists()) return {total:0,todayCount:0,history:{}};
-                const d = snap.data();
-                const today = new Date().toISOString().slice(0,10);
-                return { total:d.total||0, todayCount:d.todayDate===today?d.todayCount||0:0, history:d.history||{} };
-            } catch(e) { return {total:0,todayCount:0,history:{}}; }
-        };
-        window.fbResetStats = async (groupId='fep13') => {
-            try { await setDoc(doc(db,groupId,"stats"),{total:0,todayDate:'',todayCount:0,history:{}}); return true; }
-            catch(e) { return false; }
-        };
-        
-        window.fbSetAnnouncement = async (groupId='fep13', topic, text, imageUrl) => {
-            try { 
-                const docRef = doc(db,groupId,"announcement");
-                const snap = await getDoc(docRef);
-                let history = [];
-                if(snap.exists() && snap.data().history) {
-                    history = snap.data().history;
-                } else if (snap.exists() && (snap.data().text || snap.data().imageUrl || snap.data().topic)) {
-                    history.push({
-                        topic: snap.data().topic||'', 
-                        text: snap.data().text||'', 
-                        imageUrl: snap.data().imageUrl||'', 
-                        updatedAt: snap.data().updatedAt||Date.now()
-                    });
-                }
-                const now = Date.now();
-                if (text || imageUrl || topic) {
-                    history.unshift({topic: topic||'', text, imageUrl: imageUrl||'', updatedAt: now});
-                    if(history.length > 50) history.length = 50;
-                }
-                await setDoc(docRef,{topic:topic||'', text, imageUrl:imageUrl||'', updatedAt:now, history}); 
-                return true; 
-            }
-            catch(e) { console.error("Firebase write:",e); return false; }
-        };
-
-        window.fbDeleteAnnHistoryItem = async (groupId='fep13', timestamp) => {
-            try {
-                const docRef = doc(db, groupId, "announcement");
-                const snap = await getDoc(docRef);
-                if (snap.exists() && snap.data().history) {
-                    const newHistory = snap.data().history.filter(h => h.updatedAt !== timestamp);
-                    await setDoc(docRef, { history: newHistory }, { merge: true });
-                    return true;
-                }
-                return false;
-            } catch(e) { return false; }
-        };
-        
-        window.fbGetLessonAnnouncements = async (groupId='fep13') => {
-            try { const snap = await getDoc(doc(db,groupId,"lessonAnn")); return snap.exists()?snap.data():{items:[]}; }
-            catch(e) { return {items:[]}; }
-        };
-        window.fbSetLessonAnnouncements = async (groupId='fep13', data) => {
-            try { await setDoc(doc(db,groupId,"lessonAnn"),data); return true; }
-            catch(e) { return false; }
-        };
-        window.fbGetScheduleMods = async (groupId='fep13') => {
-            try { const snap = await getDoc(doc(db,groupId,"scheduleMods")); return snap.exists()?snap.data():{mods:[]}; }
-            catch(e) { return {mods:[]}; }
-        };
-        window.fbSetScheduleMods = async (groupId='fep13', data) => {
-            try { await setDoc(doc(db,groupId,"scheduleMods"),data); return true; }
-            catch(e) { return false; }
-        };
-
-        window.fbGetUsers = async (groupId='fep13') => {
-            try {
-                const apiKey = "AIzaSyBH8JKNOBWTjxSIiHNVI8LiwK8u9sPyVTo";
-                const allDocs = [];
-                let pageToken = '';
-                for (let page = 0; page < 10; page++) {
-                    const url = `https://firestore.googleapis.com/v1/projects/telegram-xmice/databases/(default)/documents/users?key=${apiKey}&pageSize=300${pageToken ? '&pageToken=' + encodeURIComponent(pageToken) : ''}`;
-                    const res = await fetch(url);
-                    if (!res.ok) break;
-                    const data = await res.json();
-                    if (Array.isArray(data.documents)) allDocs.push(...data.documents);
-                    if (!data.nextPageToken) break;
-                    pageToken = data.nextPageToken;
-                }
-                if (!allDocs.length) return [];
-                return allDocs.map(doc => {
-                    const f = doc.fields || {};
-                    
-                    let devices = [];
-                    if (f.devices?.arrayValue?.values) {
-                        devices = f.devices.arrayValue.values.map(v => {
-                            const m = v.mapValue?.fields || {};
-                            return {
-                                id: m.id?.stringValue || '',
-                                label: m.label?.stringValue || '',
-                                last_seen: parseInt(m.last_seen?.integerValue || m.last_seen?.doubleValue || '0'),
-                            };
-                        }).filter(d => d.id);
-                    }
-                    const docId = f.id?.stringValue || (doc.name ? doc.name.split('/').pop() : '');
-                    const firstName = (f.first_name?.stringValue || '').trim();
-                    const lastName = (f.last_name?.stringValue || '').trim();
-                    const username = (f.username?.stringValue || '').replace(/^@/, '').trim();
-                    const name = f.name?.stringValue || f.full_name?.stringValue || [firstName, lastName].filter(Boolean).join(' ') || (username ? `@${username}` : '');
-                    const displayName = f.display_name?.stringValue || (username ? (name && name !== `@${username}` ? `${name} (@${username})` : `@${username}`) : name);
-
-                    return {
-                        id: docId,
-                        name: name,
-                        full_name: f.full_name?.stringValue || name,
-                        display_name: displayName,
-                        first_name: firstName,
-                        last_name: lastName,
-                        username: username,
-                        photo_url: f.photo_url?.stringValue || '',
-                        last_seen: parseInt(f.last_seen?.integerValue || f.last_seen?.doubleValue || '0'),
-                        last_seen_web: parseInt(f.last_seen_web?.integerValue || f.last_seen_web?.doubleValue || '0'),
-                        last_seen_bot: parseInt(f.last_seen_bot?.integerValue || f.last_seen_bot?.doubleValue || '0'),
-                        group: f.group?.stringValue || '',
-                        devices,
-                    };
-                });
-            } catch(e) { console.error('fbGetUsers error:', e); return []; }
-        };
-
-        
-        function detectDevice() {
-            const ua = navigator.userAgent;
-            let hw = 'Невідомий';
-            if (/iPhone/.test(ua)) hw = '📱 iPhone';
-            else if (/iPad/.test(ua)) hw = '📱 iPad';
-            else if (/Android.*Mobile/.test(ua)) hw = '📱 Android';
-            else if (/Android/.test(ua)) hw = '📱 Android-планшет';
-            else if (/Macintosh/.test(ua)) hw = '💻 Mac';
-            else if (/Windows NT/.test(ua)) hw = '💻 Windows';
-            else if (/Linux/.test(ua)) hw = '💻 Linux';
-
-            let br = '';
-            if (/TelegramBot/.test(ua)) br = 'Telegram';
-            else if (/SamsungBrowser/.test(ua)) br = 'Samsung';
-            else if (/OPR|Opera/.test(ua)) br = 'Opera';
-            else if (/Edg\//.test(ua)) br = 'Edge';
-            else if (/Chrome\//.test(ua)) br = 'Chrome';
-            else if (/Safari\//.test(ua)) br = 'Safari';
-            else if (/Firefox\//.test(ua)) br = 'Firefox';
-
-            return { hw, br, label: hw + (br ? ' · ' + br : '') };
-        }
-
-        
-        function getDeviceId() {
-            let id = localStorage.getItem('_fep_device_id');
-            if (!id) {
-                id = 'dev_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
-                localStorage.setItem('_fep_device_id', id);
-            }
-            return id;
-        }
-
-        window.fbUpdateUserLastSeen = async (userId, group, extraUserInfo = null) => {
-            try {
-                if (!userId) return;
-                const deviceId = getDeviceId();
-                const { label } = detectDevice();
-                const now = Date.now();
-                const userRef = doc(db, 'users', String(userId));
-
-                let tgUser = extraUserInfo || null;
-                if (!tgUser) {
-                    try {
-                        const twa = window.Telegram?.WebApp;
-                        if (twa?.initDataUnsafe?.user?.id && String(twa.initDataUnsafe.user.id) === String(userId)) {
-                            tgUser = twa.initDataUnsafe.user;
-                        }
-                    } catch(e) {}
-                }
-                if (!tgUser) {
-                    try {
-                        const cached = JSON.parse(localStorage.getItem('tg_user_cache') || 'null');
-                        if (cached && String(cached.id) === String(userId)) {
-                            tgUser = cached;
-                        }
-                    } catch(e) {}
-                }
-
-                const snap = await getDoc(userRef);
-                const existingData = snap.exists() ? snap.data() : {};
-                const existingDevices = existingData.devices || [];
-                const firstSeen = existingData.first_seen || existingData.created_at || now;
-
-                const otherDevices = existingDevices.filter(d => d.id !== deviceId);
-                const updatedDevices = [
-                    ...otherDevices,
-                    { id: deviceId, label, last_seen: now }
-                ];
-
-                const firstName = (tgUser?.first_name || existingData.first_name || '').trim();
-                const lastName = (tgUser?.last_name || existingData.last_name || '').trim();
-                const rawUsername = (tgUser?.username || existingData.username || '').replace(/^@/, '').trim();
-                const fullName = [firstName, lastName].filter(Boolean).join(' ') || (rawUsername ? `@${rawUsername}` : '');
-                const displayName = rawUsername 
-                    ? (fullName && fullName !== `@${rawUsername}` ? `${fullName} (@${rawUsername})` : `@${rawUsername}`)
-                    : (fullName || 'Користувач');
-
-                const updatePayload = {
-                    id: String(userId),
-                    last_seen: now,
-                    last_seen_web: now,
-                    first_seen: firstSeen,
-                    group: group || existingData.group || 'fep13',
-                    devices: updatedDevices,
-                };
-
-                if (firstName) updatePayload.first_name = firstName;
-                if (lastName) updatePayload.last_name = lastName;
-                if (rawUsername) updatePayload.username = rawUsername;
-                if (fullName) {
-                    updatePayload.name = fullName;
-                    updatePayload.full_name = fullName;
-                }
-                if (displayName) updatePayload.display_name = displayName;
-                const photoUrl = tgUser?.photo_url || existingData.photo_url || '';
-                if (photoUrl) updatePayload.photo_url = photoUrl;
-
-                await setDoc(userRef, updatePayload, { merge: true });
-                localStorage.setItem('app_first_reg_date', String(firstSeen));
-            } catch(e) { console.error('fbUpdateUserLastSeen error:', e); }
-        };
-
-        window.fbUnlinkDevice = async (userId, deviceId) => {
-            try {
-                const snap = await getDoc(doc(db, 'users', String(userId)));
-                if (!snap.exists()) return false;
-                const devices = (snap.data().devices || []).filter(d => d.id !== deviceId);
-                await setDoc(doc(db, 'users', String(userId)), { devices }, { merge: true });
-                return true;
-            } catch(e) { console.error('fbUnlinkDevice error:', e); return false; }
-        };
-
-        window.fbUnlinkUser = async (userId) => {
-            try {
-                await deleteDoc(doc(db, 'users', String(userId)));
-                return true;
-            } catch(e) { console.error('fbUnlinkUser error:', e); return false; }
-        };
-
-        window.fbSaveDekanatState = async (userId, data) => {
-            try {
-                const userRef = doc(db, 'users', String(userId));
-                await setDoc(userRef, { dekanat: data }, { merge: true });
-                return true;
-            } catch(e) { console.error('fbSaveDekanatState error:', e); return false; }
-        };
-
-        window.fbGetDekanatState = async (userId) => {
-            try {
-                const snap = await getDoc(doc(db, 'users', String(userId)));
-                return snap.exists() && snap.data().dekanat ? snap.data().dekanat : null;
-            } catch(e) { console.error('fbGetDekanatState error:', e); return null; }
-        };
-
-        window.firebaseReady = true;
-        window.dispatchEvent(new Event("firebase-ready"));
-</script>
+    <script type="module" src="./firebase-client.js"></script>
     <style>
         :root,
         [data-theme="light"] {
@@ -1699,6 +1393,9 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
         .admin-btn-success:hover { background: rgba(16,185,129,0.2); }
         .admin-btn-warning { background:rgba(245,158,11,0.12); color:#f59e0b; border:1px solid rgba(245,158,11,0.25); }
         .admin-btn-warning:hover { background: rgba(245,158,11,0.2); }
+        #system-stats dd { margin:0; font-variant-numeric:tabular-nums; font-weight:700; text-align:right; }
+        #system-stats dt { color:var(--text-muted); }
+        #system-stats button { color:var(--primary);background:var(--bg-card); }
         .admin-row { display:flex; gap:8px; }
         .admin-row .admin-btn { flex:1; }
         .admin-stats-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px; }
@@ -3669,6 +3366,15 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
                         <div class="admin-chart-title">Перегляди по днях</div>
                         <canvas id="stats-chart" height="120"></canvas>
                     </div>
+                    <section id="system-stats" style="margin:16px 0;padding:14px;border:1px solid var(--border);border-radius:16px">
+                        <div class="admin-row" style="align-items:center;justify-content:space-between">
+                            <strong class="admin-section-title">Статистика системи</strong>
+                            <button type="button" class="admin-btn admin-btn-secondary" style="flex:0;padding:7px 12px">Оновити</button>
+                        </div>
+                        <div role="status" class="admin-section-desc" style="color:var(--primary)">Завантаження…</div>
+                        <dl style="display:grid;grid-template-columns:1fr auto;gap:8px;font-size:13px"></dl>
+                        <div class="admin-section-desc">Лічильники цього Worker від 00:00 UTC. Час запусків за останню добу. Дані можуть відрізнятися від білінгу Cloudflare.</div>
+                    </section>
                     <button class="admin-btn admin-btn-danger" id="reset-stats-btn" style="font-size:12px;padding:10px">Скинути статистику</button>
                 </div>
 
@@ -5090,6 +4796,13 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
 </label>
 
 <script>
+try {
+    const oldPassword = localStorage.getItem('dekanat_user_pwd');
+    if (oldPassword) {
+        sessionStorage.setItem('dekanat_user_pwd',oldPassword);
+        localStorage.removeItem('dekanat_user_pwd');
+    }
+} catch {}
 const storage = {
     get: (key, def) => { try { return localStorage.getItem(key) || def; } catch(e) { return def; } },
     set: (key, val) => { try { localStorage.setItem(key, val); } catch(e) {} },
@@ -5197,8 +4910,22 @@ function getClientAuthHeaders(extra = {}) {
     return h;
 }
 
+let adminPassword = '';
+storage.remove('admin_authed_pass');
+window.adminDirectory = body => fetch(getDekanatWorkerUrl()+'/api/admin/users', {
+    method: body ? 'POST' : 'GET', cache:'no-store',
+    headers:getClientAuthHeaders({'Content-Type':'application/json',...(adminPassword ? {'X-Admin-Password':adminPassword} : {})}),
+    body:body ? JSON.stringify(body) : undefined
+});
+function requestSystemStats(password) {
+    return fetch(getDekanatWorkerUrl()+'/api/admin/system', {
+        cache:'no-store',
+        headers:getClientAuthHeaders(password ? {'X-Admin-Password':password} : {})
+    });
+}
+
 function isUserAdmin() {
-    if (storage.get('admin_authed_pass', '')) return true;
+    if (adminPassword) return true;
     const ADMIN_IDS = ['918235475'];
     try {
         const tg = window.Telegram && window.Telegram.WebApp;
@@ -5206,7 +4933,7 @@ function isUserAdmin() {
         const u = tg?.initDataUnsafe?.user;
         if (hasSignedInitData && u) {
             const un = (u.username || '').toLowerCase().replace('@', '');
-            if (un === 'xmice' || (u.id && ADMIN_IDS.includes(String(u.id)))) {
+            if ((u.id && ADMIN_IDS.includes(String(u.id)))) {
                 storage.set('admin_unlocked_xmice', 'true');
                 storage.set('admin_authed_id', String(u.id));
                 return true;
@@ -5217,14 +4944,14 @@ function isUserAdmin() {
         const cached = JSON.parse(localStorage.getItem('tg_user_cache') || 'null');
         if (cached && cached.sessionToken) {
             const un = (cached.username || '').toLowerCase().replace('@', '');
-            if (un === 'xmice' || (cached.id && ADMIN_IDS.includes(String(cached.id)))) {
+            if ((cached.id && ADMIN_IDS.includes(String(cached.id)))) {
                 storage.set('admin_unlocked_xmice', 'true');
                 storage.set('admin_authed_id', String(cached.id));
                 return true;
             }
         }
     } catch(e) {}
-    return storage.get('admin_unlocked_xmice', '') === 'true';
+    return false;
 }
 
 const APP_ACTIVE_GROUP_KEY = 'app_active_group';
@@ -5250,7 +4977,7 @@ let gLessonAnns = [];
 let gDeadlines = [];
 let gAdminCustomLessons = [];
 const CloudSync = {
-    _workerUrl: () => localStorage.getItem('_worker_url') || 'https://telegram2.korglosa.workers.dev',
+    _workerUrl: () => 'https://telegram2.korglosa.workers.dev',
     _getUid: () => {
         try {
             const tg = window.Telegram && window.Telegram.WebApp;
@@ -5622,7 +5349,7 @@ function initAnnouncement() {
         const pVal = passInput.value.trim();
         if (!isValid && pVal) {
             const un = pVal.toLowerCase().replace('@', '');
-            if (un === 'xmice' || un === '918235475' || (storage.get('admin_authed_id','') && pVal === storage.get('admin_authed_id',''))) {
+            if (un === '918235475' || (storage.get('admin_authed_id','') && pVal === storage.get('admin_authed_id',''))) {
                 storage.set('admin_unlocked_xmice', 'true');
                 isValid = true;
             } else {
@@ -6528,7 +6255,7 @@ function init() {
 }
 
 function getIcalUrl(protocol = 'https') {
-    const workerBase = (localStorage.getItem('_worker_url') || 'https://telegram2.korglosa.workers.dev').replace(/\/$/, '');
+    const workerBase = ('https://telegram2.korglosa.workers.dev').replace(/\/$/, '');
     const grp = state.groupName || ACTIVE_GROUP_NAME || 'ФЕП-13с';
     const sub = state.group || 'all';
     const eng = state.engTeacher || 'all';
@@ -6949,7 +6676,7 @@ function initTeacherScheduleLookup() {
         modal.classList.add('active');
 
         try {
-            const workerBase = localStorage.getItem('_worker_url') || 'https://telegram2.korglosa.workers.dev';
+            const workerBase = 'https://telegram2.korglosa.workers.dev';
             const res = await fetch(`${workerBase}/teacher-schedule?teacher=${encodeURIComponent(rawTeacher)}`, {
                 signal: AbortSignal.timeout(7500)
             });
@@ -7019,7 +6746,7 @@ function initStarsDonationUI() {
     });
 
     donateBtn.onclick = async () => {
-        const workerBase = localStorage.getItem('_worker_url') || 'https://telegram2.korglosa.workers.dev';
+        const workerBase = 'https://telegram2.korglosa.workers.dev';
         const tg = window.Telegram && window.Telegram.WebApp;
 
         donateBtn.innerHTML = '<span>⏳ Створення рахунку...</span>';
@@ -7037,7 +6764,7 @@ function initStarsDonationUI() {
         try {
             const res = await fetch(`${workerBase}/create-stars-invoice`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: getClientAuthHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({ stars: selectedStarsAmount, uid: tgUid })
             });
             const data = await res.json();
@@ -7073,7 +6800,7 @@ function initStarsDonationUI() {
 async function loadDonationsLeaderboard() {
     const listEl = document.getElementById('stars-leaderboard-list');
     if (!listEl) return;
-    const workerBase = localStorage.getItem('_worker_url') || 'https://telegram2.korglosa.workers.dev';
+    const workerBase = 'https://telegram2.korglosa.workers.dev';
 
     try {
         const res = await fetch(`${workerBase}/donations`);
@@ -7969,8 +7696,8 @@ async function saveAdminField(updates) {
 
     // 3. Dual-sync to Worker KV with cryptographic auth
     try {
-        const workerBase = localStorage.getItem('_worker_url') || 'https://telegram2.korglosa.workers.dev';
-        const adminPass = storage.get('admin_authed_pass', '');
+        const workerBase = 'https://telegram2.korglosa.workers.dev';
+        const adminPass = adminPassword;
         const auth = getClientAuthPayload();
         fetch(`${workerBase}/api/admin`, {
             method: 'POST',
@@ -7995,7 +7722,7 @@ window.loadAdminData = async function loadAdminData() {
     if (!data || Object.keys(data).length === 0) {
         // Fallback to Worker KV
         try {
-            const workerBase = localStorage.getItem('_worker_url') || 'https://telegram2.korglosa.workers.dev';
+            const workerBase = 'https://telegram2.korglosa.workers.dev';
             const r = await fetch(`${workerBase}/api/admin?group=${encodeURIComponent(gid)}`);
             const j = await r.json();
             if (j && j.ok && j.data && Object.keys(j.data).length > 0) data = j.data;
@@ -8056,7 +7783,6 @@ let statsChartInstance = null;
 function initAdminPanel() {
     const overlay=document.getElementById('admin-modal-overlay');
     const closeBtn=document.getElementById('close-admin');
-    const ADMIN_PANEL_HASH='d16e394090d88753b438e3285c7843113a67729ff93f0994d30cd80faa36f6ee';
     const settingsBtn=document.getElementById('open-settings');
     let holdTimer=null, holdProgress=null;
 
@@ -8091,19 +7817,16 @@ function initAdminPanel() {
         }
         const promptOverlay=document.createElement('div');
         promptOverlay.style.cssText=`position:fixed;inset:0;background:rgba(0,0,0,0.6);backdrop-filter:blur(6px);z-index:400;display:flex;align-items:center;justify-content:center;padding:24px;`;
-        promptOverlay.innerHTML=`<div style="background:var(--bg-card);border:1px solid var(--border);border-radius:20px;padding:24px;width:100%;max-width:320px;box-shadow:0 20px 60px rgba(0,0,0,0.4);"><div style="font-size:32px;text-align:center;margin-bottom:12px;">🔐</div><h3 style="font-size:18px;font-weight:800;text-align:center;margin-bottom:6px;color:var(--text-main)">Адмін-доступ</h3><p style="font-size:13px;color:var(--text-muted);text-align:center;margin-bottom:20px;">Введіть пароль для входу</p><input type="password" id="admin-prompt-pass" placeholder="Пароль або @xmice" autocomplete="off" style="width:100%;background:var(--bg-body);border:1px solid var(--border);border-radius:12px;color:var(--text-main);font-size:15px;padding:14px;outline:none;font-family:inherit;margin-bottom:12px;box-sizing:border-box;"/><p id="admin-prompt-error" style="color:#ef4444;font-size:12px;font-weight:700;text-align:center;display:none;margin-bottom:10px;">Невірний пароль</p><div style="display:flex;gap:10px;"><button id="admin-prompt-cancel" style="flex:1;padding:13px;border:1px solid var(--border);border-radius:12px;background:var(--bg-body);color:var(--text-muted);font-size:14px;font-weight:700;cursor:pointer;">Скасувати</button><button id="admin-prompt-ok" style="flex:1;padding:13px;border:none;border-radius:12px;background:var(--primary);color:#fff;font-size:14px;font-weight:700;cursor:pointer;">Увійти</button></div></div>`;
+        promptOverlay.innerHTML=`<div style="background:var(--bg-card);border:1px solid var(--border);border-radius:20px;padding:24px;width:100%;max-width:320px;box-shadow:0 20px 60px rgba(0,0,0,0.4);"><div style="font-size:32px;text-align:center;margin-bottom:12px;">🔐</div><h3 style="font-size:18px;font-weight:800;text-align:center;margin-bottom:6px;color:var(--text-main)">Адмін-доступ</h3><p style="font-size:13px;color:var(--text-muted);text-align:center;margin-bottom:20px;">Введіть пароль для входу</p><input type="password" id="admin-prompt-pass" placeholder="Пароль адміністратора" autocomplete="off" style="width:100%;background:var(--bg-body);border:1px solid var(--border);border-radius:12px;color:var(--text-main);font-size:15px;padding:14px;outline:none;font-family:inherit;margin-bottom:12px;box-sizing:border-box;"/><p id="admin-prompt-error" style="color:#ef4444;font-size:12px;font-weight:700;text-align:center;display:none;margin-bottom:10px;">Невірний пароль</p><div style="display:flex;gap:10px;"><button id="admin-prompt-cancel" style="flex:1;padding:13px;border:1px solid var(--border);border-radius:12px;background:var(--bg-body);color:var(--text-muted);font-size:14px;font-weight:700;cursor:pointer;">Скасувати</button><button id="admin-prompt-ok" style="flex:1;padding:13px;border:none;border-radius:12px;background:var(--primary);color:#fff;font-size:14px;font-weight:700;cursor:pointer;">Увійти</button></div></div>`;
         document.body.appendChild(promptOverlay);
         const passInput=document.getElementById('admin-prompt-pass');
         const errEl=document.getElementById('admin-prompt-error');
         setTimeout(()=>passInput.focus(),100);
         async function checkAdminPass(){
             const val = passInput.value.trim();
-            const enc=new TextEncoder();
-            const buf=await crypto.subtle.digest('SHA-256',enc.encode(val));
-            const hashHex=Array.from(new Uint8Array(buf)).map(b=>b.toString(16).padStart(2,'0')).join('');
-            if(hashHex===ADMIN_PANEL_HASH){
-                storage.set('admin_unlocked_xmice', 'true');
-                storage.set('admin_authed_pass', val);
+            const res = await requestSystemStats(val).catch(()=>null);
+            if(res?.ok){
+                adminPassword = val;
                 document.body.removeChild(promptOverlay);
                 openAdminPanel();
             }
@@ -8247,6 +7970,9 @@ function initAdminPanel() {
     overlay.addEventListener('click',e=>{if(e.target===overlay)overlay.classList.remove('active');});
 
     async function loadAdminStats() {
+        const panel = document.getElementById('system-stats');
+        import('./admin-system.js').then(m => m.loadSystem(panel, () => requestSystemStats(adminPassword)))
+          .catch(()=>{panel.querySelector('[role=status]').textContent='Статистика недоступна';});
         document.getElementById('stat-today').textContent='…';
         document.getElementById('stat-total').textContent='…';
         const stats=await window.fbGetStats(state.scheduleGroup);
@@ -8335,9 +8061,9 @@ function initAdminPanel() {
             if (textSpan) textSpan.textContent = 'Відправка…';
             if (bResultMsg) bResultMsg.style.display = 'none';
 
-            const adminPass = storage.get('admin_authed_pass', '');
+            const adminPass = adminPassword;
             const auth = getClientAuthPayload();
-            const workerBase = localStorage.getItem('_worker_url') || 'https://telegram2.korglosa.workers.dev';
+            const workerBase = 'https://telegram2.korglosa.workers.dev';
 
             try {
                 const res = await fetch(`${workerBase}/broadcast`, {
@@ -9564,7 +9290,7 @@ const DEKANAT_CATEGORIES_MAP = {
 };
 
 function getDekanatWorkerUrl() {
-    return localStorage.getItem('_worker_url') || 'https://telegram2.korglosa.workers.dev';
+    return 'https://telegram2.korglosa.workers.dev';
 }
 
 function getTelegramUserId() {
@@ -10412,7 +10138,7 @@ function initDekanatGrades() {
     try {
         const _sName = localStorage.getItem('dekanat_user_name');
         const _sTok = localStorage.getItem('dekanat_auth_token');
-        const _sPwd = localStorage.getItem('dekanat_user_pwd');
+        const _sPwd = sessionStorage.getItem('dekanat_user_pwd');
         const _cached = readPlanGrades();
         const _lastSync = Number(localStorage.getItem('dekanat_last_sync') || '0');
         if (_sName && (_sTok || _sPwd) && _cached && _cached.subjects && _cached.absencesVersion === 2) {
@@ -10546,7 +10272,7 @@ function initDekanatGrades() {
     async function loadDashboard() {
         const storedName = localStorage.getItem('dekanat_user_name');
         const storedTok = localStorage.getItem('dekanat_auth_token');
-        const storedPwd = localStorage.getItem('dekanat_user_pwd');
+        const storedPwd = sessionStorage.getItem('dekanat_user_pwd');
 
         if (!storedName || (!storedTok && !storedPwd)) {
             try {
@@ -10594,7 +10320,7 @@ function initDekanatGrades() {
     async function loadGrades(forceRefresh) {
         const storedName = localStorage.getItem('dekanat_user_name');
         const storedTok = localStorage.getItem('dekanat_auth_token') || '';
-        const storedPwd = localStorage.getItem('dekanat_user_pwd') || '';
+        const storedPwd = sessionStorage.getItem('dekanat_user_pwd') || '';
         const userId = getTelegramUserId();
 
         if (!storedName || (!storedTok && !storedPwd)) {
@@ -10651,16 +10377,9 @@ function initDekanatGrades() {
                 if (json.dekanatToken && userId) {
                     localStorage.setItem('dekanat_auth_token', json.dekanatToken);
                     // Purge legacy plaintext password from browser storage once server encrypted session is active!
-                    localStorage.removeItem('dekanat_user_pwd');
+                    sessionStorage.removeItem('dekanat_user_pwd');
                 }
 
-                if (window.fbSaveDekanatState && userId) {
-                    window.fbSaveDekanatState(userId, {
-                        userName: storedName,
-                        lastSync: json.lastSync || Date.now(),
-                        data: json.data
-                    }).catch(() => {});
-                }
 
                 renderGradesData(json.data, !!json.offline, json.lastSync || Date.now());
                 if (forceRefresh && (json.offline || json.data.partialFetch)) {
@@ -10728,7 +10447,7 @@ function initDekanatGrades() {
                 const workerUrl = getDekanatWorkerUrl();
                 const res = await fetch(`${workerUrl}/dekanat/login-check`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: getClientAuthHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify({
                         user_name: userName,
                         user_pwd: userPwd,
@@ -10746,21 +10465,14 @@ function initDekanatGrades() {
                     localStorage.setItem('dekanat_user_name', userName);
                     if (json.dekanatToken && userId) {
                         localStorage.setItem('dekanat_auth_token', json.dekanatToken);
-                        localStorage.removeItem('dekanat_user_pwd');
+                        sessionStorage.removeItem('dekanat_user_pwd');
                     } else {
                         // Browser-only mode without linked Telegram userId keeps local fallback
-                        localStorage.setItem('dekanat_user_pwd', userPwd);
+                        sessionStorage.setItem('dekanat_user_pwd', userPwd);
                     }
                     localStorage.setItem('dekanat_grades_cache', JSON.stringify(json.data));
                     localStorage.setItem('dekanat_last_sync', String(json.lastSync || Date.now()));
 
-                    if (window.fbSaveDekanatState && userId) {
-                        window.fbSaveDekanatState(userId, {
-                            userName,
-                            lastSync: json.lastSync || Date.now(),
-                            data: json.data
-                        }).catch(() => {});
-                    }
 
                     renderGradesData(json.data, false, json.lastSync || Date.now());
                     if (typeof syncWebPushSubscription === 'function') {
@@ -10819,7 +10531,7 @@ function initDekanatGrades() {
             const userId = getTelegramUserId();
             const storedTok = localStorage.getItem('dekanat_auth_token') || '';
             localStorage.removeItem('dekanat_user_name');
-            localStorage.removeItem('dekanat_user_pwd');
+            sessionStorage.removeItem('dekanat_user_pwd');
             localStorage.removeItem('dekanat_auth_token');
             localStorage.removeItem('dekanat_grades_cache');
             localStorage.removeItem('dekanat_last_sync');
@@ -10901,17 +10613,36 @@ function initDekanatGrades() {
         return outputArray;
     }
 
+    async function pushKey() {
+        const r = await fetch(getDekanatWorkerUrl()+'/push/vapid-key', {cache:'no-store'});
+        const key = (await r.json()).publicKey;
+        if (!r.ok || !key) throw Error('Web Push unavailable');
+        return urlB64ToUint8Array(key);
+    }
+
+    async function subscribeWithCurrentKey(reg, key) {
+        const sub = await reg.pushManager.getSubscription();
+        if (sub) {
+            const previous = new Uint8Array(sub.options?.applicationServerKey || []);
+            if (previous.length === key.length && key.every((v,i) => previous[i] === v)) return sub;
+            await sub.unsubscribe();
+        }
+        return reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+    }
+
     async function syncWebPushSubscription(userName, userId) {
         if (!('serviceWorker' in navigator) || !('PushManager' in window)) return;
         try {
             const reg = await navigator.serviceWorker.ready;
             const sub = await reg.pushManager.getSubscription();
-            if (sub) {
+            if (sub && userId && Notification.permission === 'granted') {
+                const key = await pushKey();
+                const current = await subscribeWithCurrentKey(reg,key);
                 const workerUrl = getDekanatWorkerUrl();
-                fetch(`${workerUrl}/push/subscribe`, {
+                await fetch(`${workerUrl}/push/subscribe`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ userId: userId || 'anon', userName: userName || '', subscription: sub })
+                    headers: getClientAuthHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({userId,subscription:current})
                 }).catch(() => {});
             }
         } catch(e) {}
@@ -10934,8 +10665,9 @@ function initDekanatGrades() {
     // Sync notification status with worker
     const uidForNotifs = getTelegramUserId();
     if (uidForNotifs) {
+        syncWebPushSubscription(null,uidForNotifs);
         const workerUrl = getDekanatWorkerUrl();
-        fetch(`${workerUrl}/dekanat/settings?userId=${encodeURIComponent(uidForNotifs)}`)
+        fetch(`${workerUrl}/dekanat/settings?userId=${encodeURIComponent(uidForNotifs)}`, {headers:getClientAuthHeaders()})
             .then(r => r.json())
             .then(data => {
                 if (data && typeof data.notifsEnabled === 'boolean') {
@@ -11088,28 +10820,23 @@ function initDekanatGrades() {
                     return;
                 }
 
-                const VAPID_KEY = 'BIGiiNJ-SzM7gdMnFLPIpySCGC_RvIJftGtL7VovBhE3o9cTozfwE74_4Vuq466d6sYV7orJPgMYqrdo90dAyMw';
-                const convertedKey = urlB64ToUint8Array(VAPID_KEY);
-
-                const sub = await reg.pushManager.subscribe({
-                    userVisibleOnly: true,
-                    applicationServerKey: convertedKey
-                });
-
-                const uid = getTelegramUserId() || 'anon';
+                const uid = getTelegramUserId();
+                if (!uid) throw Error('Telegram login required');
+                const sub = await subscribeWithCurrentKey(reg,await pushKey());
                 const uName = localStorage.getItem('dekanat_user_name') || '';
                 const workerUrl = getDekanatWorkerUrl();
 
-                await fetch(`${workerUrl}/push/subscribe`, {
+                const saved = await fetch(`${workerUrl}/push/subscribe`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ userId: uid, userName: uName, subscription: sub })
+                    headers: getClientAuthHeaders({ 'Content-Type': 'application/json' }),
+                    body: JSON.stringify({ userId: uid, subscription: sub })
                 });
+                if (!saved.ok) throw Error('Subscription failed');
 
                 // Immediately trigger test notification banner
                 await fetch(`${workerUrl}/push/test`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: getClientAuthHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify({ userId: uid, userName: uName, subscription: sub })
                 }).catch(() => {});
 
@@ -11143,7 +10870,7 @@ function initDekanatGrades() {
 
                 const res = await fetch(`${workerUrl}/push/test`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: getClientAuthHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify({ userId: uid, userName: uName, subscription: sub })
                 });
                 const data = await res.json().catch(() => ({}));
@@ -11185,7 +10912,7 @@ function initDekanatGrades() {
 
                 await fetch(`${workerUrl}/push/unsubscribe`, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: getClientAuthHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify({ userId: uid, userName: uName })
                 }).catch(() => {});
 
@@ -11706,19 +11433,16 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
     (async function handleTgAuthFromUrl() {
         const params = new URLSearchParams(window.location.search);
         const token = params.get('tg_token');
-        const code  = params.get('tg_code');
-        if (!token && !code) return;
+        if (!token) return;
 
         
         window.history.replaceState({}, '', window.location.pathname + window.location.hash);
 
         
-        const workerBase = localStorage.getItem('_worker_url') || 'https://telegram2.korglosa.workers.dev';
+        const workerBase = 'https://telegram2.korglosa.workers.dev';
 
         try {
-            const endpoint = token
-                ? `/auth?token=${encodeURIComponent(token)}`
-                : `/auth-code?code=${encodeURIComponent(code)}`;
+            const endpoint = `/auth?token=${encodeURIComponent(token)}`;
             const res = await fetch(`${workerBase}${endpoint}`);
             if (!res.ok) { console.warn('TG Link: token not found or expired'); return; }
             const data = await res.json();
@@ -12015,8 +11739,8 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
         if (window.waitForFirebase) await window.waitForFirebase(1200);
 
         try {
-            const workerBase = localStorage.getItem('_worker_url') || 'https://telegram2.korglosa.workers.dev';
-            await fetch(`${workerBase}/sync-bot-groups`, { signal: AbortSignal.timeout(4000) });
+            const workerBase = 'https://telegram2.korglosa.workers.dev';
+            await fetch(`${workerBase}/sync-bot-groups`, { method:'POST', headers:getClientAuthHeaders(adminPassword ? {'X-Admin-Password':adminPassword} : {}), signal: AbortSignal.timeout(4000) });
         } catch (e) {}
 
         allUsers = (typeof window.fbGetUsers === 'function') ? await window.fbGetUsers() : [];
@@ -12204,7 +11928,7 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
         const closeBtn = document.getElementById('tg-auth-close');
         const banner   = document.getElementById('tg-connect-banner');
         const connectBtn = document.getElementById('tg-connect-btn');
-        const workerBase = localStorage.getItem('_worker_url') || 'https://telegram2.korglosa.workers.dev';
+        const workerBase = 'https://telegram2.korglosa.workers.dev';
 
         if (!overlay) return;
 
@@ -12386,6 +12110,7 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
         let autoPollTimer  = null;
         let codeTimerInterval = null;
         let currentCode    = null;
+        let pollProof = '';
 
         function stopAutoPoll() {
             if (autoPollTimer)  { clearInterval(autoPollTimer);  autoPollTimer  = null; }
@@ -12394,7 +12119,8 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
 
         async function tryAuthCode(code) {
             try {
-                const res = await fetch(workerBase + '/auth-code?code=' + encodeURIComponent(code));
+                const res = await fetch(workerBase + '/auth-code', {method:'POST',headers:{'Content-Type':'application/json'},
+                    body:JSON.stringify({code,proof:pollProof})});
                 if (!res.ok) return null;
                 const data = await res.json();
                 return (data && data.id) ? data : null;
@@ -12464,7 +12190,7 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
 
             if (genBtn) { genBtn.disabled = true; genBtn.style.opacity = '0.6'; }
 
-            const code = String(Math.floor(100000 + Math.random() * 900000));
+            let code;
 
             
             let ok = false;
@@ -12472,9 +12198,12 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
                 const res = await fetch(workerBase + '/gen-code', {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({code})
+                    body: '{}'
                 });
-                ok = res.ok;
+                const challenge = await res.json();
+                code = challenge.code;
+                pollProof = challenge.proof;
+                ok = res.ok && code && pollProof;
             } catch(e) { ok = false; }
 
             if (!ok) {
@@ -12507,8 +12236,8 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
             if (timerEl) { timerEl.style.color = ''; }
             if (status) { status.style.color = 'var(--text-muted)'; status.textContent = 'Очікуємо підтвердження від бота…'; }
 
-            startCodeTimer(600); 
             startAutoPoll(code);
+            startCodeTimer(600);
         }
 
         

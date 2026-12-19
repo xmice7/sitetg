@@ -1,0 +1,90 @@
+// Counts belong to a single invocation. Never persist student IDs or payloads here.
+const counters = ['http','cron','queued','consumed','retried','reads','writes','lists','checks','failures','sent','manual'];
+const columns = [...counters, 'lastCron','lastCheck'];
+const upsert = `INSERT INTO usage_hour(hour,${columns}) VALUES(?,${columns.map(()=>'?')})
+  ON CONFLICT(hour) DO UPDATE SET ${counters.map(k=>k+'='+k+'+excluded.'+k)},
+  lastCron=max(lastCron,excluded.lastCron), lastCheck=max(lastCheck,excluded.lastCheck)`;
+
+function track(binding, methods, m) {
+  if (!binding) return binding;
+  return new Proxy(binding, {get(target,key) {
+    const fn = target[key];
+    if (typeof fn !== 'function') return fn;
+    if (!Object.hasOwn(methods,key)) return fn.bind(target);
+    return async (...args) => {
+      const result = await fn.apply(target,args);
+      m[methods[key]] += Array.isArray(args[0]) ? args[0].length : 1;
+      return result;
+    };
+  }});
+}
+
+export async function measured(kind, env, ctx, run) {
+  if (!env.SYSTEM_DB) return run(env);
+  const now = Date.now();
+  const m = Object.fromEntries(columns.map(k=>[k,0]));
+  m[kind] = 1;
+  if (kind === 'cron') m.lastCron = now;
+  const scoped = Object.create(env);
+  Object.assign(scoped, {
+    metrics: m,
+    PREFS_KV: track(env.PREFS_KV,{get:'reads',put:'writes',list:'lists'},m),
+    GRADE_CHECKS: track(env.GRADE_CHECKS,{send:'queued',sendBatch:'queued'},m)
+  });
+  try { return await run(scoped); }
+  finally {
+    const save = env.SYSTEM_DB.prepare(upsert).bind(Math.floor(now/3600000),...columns.map(k=>m[k]))
+      .run().catch(()=>console.warn('[system] metric write failed'));
+    if (ctx?.waitUntil) ctx.waitUntil(save); else await save;
+  }
+}
+
+export async function snapshot(db) {
+  const hour = Math.floor(Date.now()/3600000);
+  const start = hour - hour % 24;
+  const totals = await db.prepare(`SELECT ${counters.map(k=>'coalesce(sum('+k+'),0) AS '+k)}
+    FROM usage_hour WHERE hour >= ?`).bind(start).first();
+  const last = await db.prepare('SELECT max(lastCron) lastCron, max(lastCheck) lastCheck FROM usage_hour WHERE hour>=?').bind(hour-24).first();
+  return {...totals,...last,...await health(db), since:start*3600000, now:Date.now()};
+}
+
+export async function health(db) {
+  if (!db) return {};
+  return db.prepare('SELECT streak,until_ms,last_ok FROM health WHERE id=1').first();
+}
+
+export async function report(db, failed, now = Date.now()) {
+  if (!db) return;
+  if (!failed) return db.prepare('UPDATE health SET streak=0, until_ms=0,last_ok=? WHERE id=1').bind(now).run();
+  return db.prepare(`UPDATE health SET streak=min(6,streak+1),
+    until_ms=CASE WHEN streak>=1 THEN ?+min(900000,60000*(1 << streak)) ELSE 0 END
+    WHERE id=1`).bind(now).run();
+}
+
+// Configure only the existing HTTPS Telegram endpoint on this Worker. Never log the URL or token.
+export async function maintenance(env, now) {
+  const db = env.SYSTEM_DB;
+  if (!db) return;
+  if (Math.floor(now/60000)%10 === 0) {
+    await db.prepare('DELETE FROM login_challenge WHERE expires<=?').bind(now).run();
+    await db.prepare('DELETE FROM usage_hour WHERE hour<?').bind(Math.floor(now/3600000)-24*31).run();
+  }
+  if (!env.WEBHOOK_SECRET || !env.BOT_TOKEN) return;
+  const version = env.HOOK_VERSION;
+  if (!version || (await db.prepare('SELECT webhook FROM health WHERE id=1').first()).webhook === version) return;
+  const api = async (method, params) => {
+    const res = await fetch('https://api.telegram.org/bot'+env.BOT_TOKEN+'/'+method,{
+      method:'POST', redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify(params)
+    });
+    const reply = await res.json();
+    if (!reply.ok) throw Error('Webhook configuration failed');
+    return reply.result;
+  };
+  const info = await api('getWebhookInfo',{});
+  const url = new URL(info.url);
+  if (url.origin !== new URL(env.WORKER_URL).origin || url.protocol !== 'https:' || info.has_custom_certificate)
+    throw Error('Unexpected webhook configuration');
+  await api('setWebhook',{url:info.url, secret_token:env.WEBHOOK_SECRET,
+    max_connections:info.max_connections,allowed_updates:info.allowed_updates,drop_pending_updates:false});
+  await db.prepare('UPDATE health SET webhook=? WHERE id=1').bind(version).run();
+}

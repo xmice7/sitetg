@@ -12,7 +12,7 @@
       ╚═════════╝               
 */
 
-const CACHE_NAME = 'fep-schedule-v19-snow';
+const CACHE_NAME = 'fep-schedule-v20-system';
 const OFFLINE_PAGE = './index.html';
 
 const PRECACHE_URLS = [
@@ -20,6 +20,8 @@ const PRECACHE_URLS = [
     './index.html',
     './manifest.json',
     './script.js',
+    './admin-system.js',
+    './firebase-client.js',
     './logo-96.png',
     './icon-192.png',
     'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap',
@@ -46,7 +48,7 @@ self.addEventListener('install', (event) => {
             )
         )
     );
-    self.skipWaiting();
+    event.waitUntil(self.skipWaiting());
 });
 
 self.addEventListener('activate', (event) => {
@@ -54,7 +56,7 @@ self.addEventListener('activate', (event) => {
         caches.keys().then((keys) =>
             Promise.all(
                 keys
-                    .filter((key) => key !== CACHE_NAME)
+                    .filter(key => key.startsWith('fep-schedule-') && key !== CACHE_NAME)
                     .map((key) => {
                         console.log('[SW] Видаляємо старий кеш:', key);
                         return caches.delete(key);
@@ -62,7 +64,7 @@ self.addEventListener('activate', (event) => {
             )
         )
     );
-    self.clients.claim();
+    event.waitUntil(self.clients.claim());
 });
 
 async function getCachedIndex(request) {
@@ -85,10 +87,8 @@ async function handleNavigation(request, event) {
         .then(async (response) => {
             if (response && response.ok) {
                 const cache = await caches.open(CACHE_NAME);
-                await Promise.all([
-                    cache.put(request, response.clone()),
-                    cache.put(OFFLINE_PAGE, response.clone())
-                ]);
+                // Never persist the navigation URL (it may carry a one-time login token).
+                await cache.put(OFFLINE_PAGE, response.clone()).catch(()=>{});
             }
             return response;
         })
@@ -134,10 +134,13 @@ async function handleApiRequest(request) {
     try {
         const response = await fetch(request, { signal: controller.signal });
         clearTimeout(timer);
-        if (response && response.ok) {
-            const clone = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => {});
+        if (response.ok && !/no-store|private/i.test(response.headers.get('Cache-Control') || '')) {
+            const cache = await caches.open(CACHE_NAME);
+            await cache.put(request,response.clone()).catch(()=>{});
+            const entries = (await cache.keys()).filter(k => new URL(k.url).origin === new URL(request.url).origin);
+            await Promise.all(entries.slice(0,Math.max(0,entries.length-60)).map(k=>cache.delete(k)));
         }
+        if (!response.ok) return (await caches.match(request)) || response;
         return response;
     } catch (e) {
         clearTimeout(timer);
@@ -179,14 +182,21 @@ self.addEventListener('fetch', (event) => {
     }
 
     if (request.mode === 'navigate') {
+        const params = new URL(request.url).searchParams;
+        if (params.has('tg_token') || params.has('tg_code')) {
+            event.respondWith(fetch(request).catch(()=>getCachedIndex(request)));
+            return;
+        }
         event.respondWith(handleNavigation(request, event));
         return;
     }
 
     const url = new URL(request.url);
 
-    if (url.hostname.includes('workers.dev')) {
-        event.respondWith(handleApiRequest(request));
+    if (url.hostname.endsWith('.workers.dev')) {
+        const publicRoute = ['/groups','/teachers','/schedule','/teacher-schedule'].includes(url.pathname);
+        if (publicRoute && !request.headers.has('Authorization') && !request.headers.has('X-Telegram-Init-Data'))
+            event.respondWith(handleApiRequest(request));
         return;
     }
 
@@ -197,7 +207,8 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    event.respondWith(handleExternalAsset(request));
+    if (['fonts.googleapis.com','fonts.gstatic.com','telegram.org','www.gstatic.com'].includes(url.hostname))
+        event.respondWith(handleExternalAsset(request));
 });
 
 self.addEventListener('message', (event) => {
@@ -251,7 +262,8 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
     event.notification.close();
-    const targetUrl = (event.notification.data && event.notification.data.url) || './';
+    const target = new URL(event.notification.data?.url || './',self.location.href);
+    const targetUrl = target.origin === self.location.origin ? target.href : './';
     event.waitUntil(
         clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
             for (const client of clientList) {

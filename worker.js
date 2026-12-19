@@ -1,3 +1,6 @@
+import * as adminUsers from './admin-users.mjs';
+import * as system from './system.mjs';
+import * as login from './login.mjs';
 /*
       ██╗          ██╗     ██╗
       ██║          ╚██╗   ██╔╝
@@ -778,7 +781,7 @@ async function getEffectiveGroupSchedule(group, range) {
 function json(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS_HEADERS, ...extraHeaders },
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...CORS_HEADERS, ...extraHeaders },
   });
 }
 
@@ -2492,8 +2495,6 @@ function findNewGrades(oldSubjects, newSubjects, knownKeysSet = null, maxAgeDays
   return newItems;
 }
 
-const VAPID_PUBLIC_KEY = 'BIGiiNJ-SzM7gdMnFLPIpySCGC_RvIJftGtL7VovBhE3o9cTozfwE74_4Vuq466d6sYV7orJPgMYqrdo90dAyMw';
-const FALLBACK_VAPID_PRIVATE_KEY = 'Ec3_zxFzT4DUgczzFz4YuTtGWSsbseUi08L5DIbLw4U';
 const VAPID_SUBJECT = 'mailto:admin@lnu.edu.ua';
 
 function b64uToBuf(s) {
@@ -2528,8 +2529,9 @@ function concatBufs(...bufs) {
 }
 
 async function signVapidJwt(audience, subject = VAPID_SUBJECT, env = null) {
-  const pubKeyStr = env?.VAPID_PUBLIC_KEY || VAPID_PUBLIC_KEY;
-  const privKeyStr = env?.VAPID_PRIVATE_KEY || FALLBACK_VAPID_PRIVATE_KEY;
+  const pubKeyStr = env?.VAPID_PUBLIC_KEY;
+  const privKeyStr = env?.VAPID_PRIVATE_KEY;
+  if (!privKeyStr || !pubKeyStr) throw Error("Web Push not configured");
   const pubBytes = b64uToBuf(pubKeyStr);
   const x = bufToB64u(pubBytes.slice(1, 33));
   const y = bufToB64u(pubBytes.slice(33, 65));
@@ -2625,12 +2627,22 @@ async function encryptWebPushPayload(clientP256dhB64, clientAuthB64, payloadText
   return concatBufs(salt, rs, idlen, serverPubRaw, ciphertext);
 }
 
+function validPushEndpoint(endpoint) {
+  try {
+    const u = new URL(endpoint);
+    return u.protocol === 'https:' && !u.username && !u.password && !u.port &&
+      ['fcm.googleapis.com','updates.push.services.mozilla.com','push.apple.com','notify.windows.com']
+        .some(domain => u.hostname === domain || u.hostname.endsWith('.'+domain));
+  } catch { return false; }
+}
+
 async function sendWebPushNotification(env, subscription, payload, subKeys = []) {
+  if (!validPushEndpoint(subscription?.endpoint)) return {ok:false,error:'Invalid push service'};
   if (!subscription || !subscription.endpoint) return { ok: false, error: 'No endpoint' };
   try {
     const endpointUrl = new URL(subscription.endpoint);
     const audience = endpointUrl.origin;
-    const pubKeyStr = env?.VAPID_PUBLIC_KEY || VAPID_PUBLIC_KEY;
+    const pubKeyStr = env?.VAPID_PUBLIC_KEY;
     const jwt = await signVapidJwt(audience, VAPID_SUBJECT, env);
 
     const payloadStr = typeof payload === 'string' ? payload : JSON.stringify(payload);
@@ -2731,6 +2743,7 @@ async function verifyTelegramInitData(initData, botToken) {
   if (!initData || !botToken || typeof initData !== 'string') return null;
   try {
     const params = new URLSearchParams(initData);
+    if (!validAuthTime(params.get('auth_date'))) return null;
     const hash = params.get('hash');
     if (!hash) return null;
     const pairs = [];
@@ -2751,7 +2764,13 @@ async function verifyTelegramInitData(initData, botToken) {
   }
 }
 
+function validAuthTime(value) {
+  const age = Date.now()/1000 - Number(value);
+  return Number.isFinite(age) && age >= -60 && age < 86400;
+}
+
 async function verifyTelegramWidgetAuth(authObj, botToken) {
+  if (!validAuthTime(authObj?.auth_date)) return null;
   if (!authObj || !authObj.hash || !authObj.id || !botToken) return null;
   try {
     const pairs = [];
@@ -2822,7 +2841,8 @@ async function verifyDekanatToken(token, expectedUid, env) {
 }
 
 async function deriveCredsAesKey(env) {
-  const secret = env?.ENCRYPTION_KEY || env?.BOT_TOKEN || 'sitetg-fallback-local-key';
+  const secret = env?.ENCRYPTION_KEY || env?.BOT_TOKEN;
+  if (!secret) throw Error('Encryption key unavailable');
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`dekanat-aes-gcm:${secret}`));
   return await crypto.subtle.importKey('raw', hash, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
 }
@@ -2835,7 +2855,7 @@ async function encryptDekanatCreds(credsObj, env) {
     const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext);
     return JSON.stringify({ _enc: 1, iv: bufToB64u(iv), ct: bufToB64u(ct) });
   } catch {
-    return JSON.stringify(credsObj);
+    throw Error('Credential encryption failed');
   }
 }
 
@@ -2859,6 +2879,12 @@ async function decryptDekanatCreds(rawStr, env) {
   return null;
 }
 
+async function signedAvatar(uid,env) {
+  if (!env.WORKER_URL || !env.BOT_TOKEN) return '';
+  const sig = await hmacSha256Hex(env.BOT_TOKEN, 'avatar:'+uid);
+  return env.WORKER_URL+'/avatar/'+uid+'?sig='+sig;
+}
+
 async function resolveVerifiedUser(body, request, env) {
   const initData = body?.initData || request?.headers?.get('X-Telegram-Init-Data') || '';
   if (initData && env?.BOT_TOKEN) {
@@ -2879,39 +2905,18 @@ async function resolveVerifiedUser(body, request, env) {
 
 async function verifyUserAccess(targetUid, body, request, env) {
   if (!targetUid) return false;
-  if (!env?.BOT_TOKEN) return true;
+  if (!env?.BOT_TOKEN || !/^\d+$/.test(String(targetUid))) return false;
   const verified = await resolveVerifiedUser(body, request, env);
   if (verified && String(verified.id) === String(targetUid)) return true;
-  if (body?.dekanatToken) {
-    const dk = await verifyDekanatToken(body.dekanatToken, targetUid, env);
-    if (dk) return true;
-  }
   return false;
 }
 
 async function verifyAdminAccess(body, request, env) {
-  const adminId = String(env?.ADMIN_USER_ID || '918235475').trim();
-  const verifiedUser = await resolveVerifiedUser(body, request, env);
-  if (verifiedUser) {
-    if (String(verifiedUser.id) === adminId || verifiedUser.username === 'xmice') {
-      return true;
-    }
-  }
-  const url = request ? new URL(request.url) : null;
-  const adminPass = body?.adminPass || url?.searchParams.get('key') || request?.headers?.get('X-Admin-Password') || '';
-  if (adminPass) {
-    const broadcastPass = env?.BROADCAST_PASSWORD;
-    if (broadcastPass && timingSafeEqualStr(String(adminPass), String(broadcastPass))) {
-      return true;
-    }
-    try {
-      const adminPassHash = 'd16e394090d88753b438e3285c7843113a67729ff93f0994d30cd80faa36f6ee';
-      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(adminPass)));
-      const hashHex = bufToHex(buf);
-      if (timingSafeEqualStr(hashHex, adminPassHash)) return true;
-    } catch {}
-  }
-  return false;
+  const verified = await resolveVerifiedUser(body, request, env);
+  if (env.ADMIN_USER_ID && verified?.id && String(verified.id) === String(env.ADMIN_USER_ID)) return true;
+  const pass = body?.adminPass || request.headers.get('X-Admin-Password');
+  return Boolean(typeof pass === 'string' && pass && env.BROADCAST_PASSWORD &&
+    timingSafeEqualStr(pass, env.BROADCAST_PASSWORD));
 }
 
 async function fetchAllFirestoreUsers(fbApiKey, maxPages = 10) {
@@ -3056,14 +3061,7 @@ async function notifyTelegramNewGrade(env, tgChatId, newGradeInfo) {
   // 5. Send Web Push to iPhone / PWA
   if (env.PREFS_KV && !newGradeInfo.skipPush) {
     try {
-      let rawSub = await globalSafeKvGet(env.PREFS_KV, `push_sub:${tgChatId}`);
-      if (!rawSub) {
-        const credsRaw = await globalSafeKvGet(env.PREFS_KV, `dekanat_creds:${tgChatId}`);
-        const dec = await decryptDekanatCreds(credsRaw, env);
-        if (dec?.creds?.user_name) {
-          rawSub = await globalSafeKvGet(env.PREFS_KV, `push_sub:${String(dec.creds.user_name).trim().toLowerCase()}`);
-        }
-      }
+      const rawSub = await globalSafeKvGet(env.PREFS_KV, `push_sub:${tgChatId}`);
       if (rawSub) {
         const sub = JSON.parse(rawSub);
         const pushTitle = newGradeInfo.isTest
@@ -3076,7 +3074,6 @@ async function notifyTelegramNewGrade(env, tgChatId, newGradeInfo) {
             : `+${value} б. (${category} — ${categoryLabel}${date ? `, ${date}` : ''})`);
         const keysToClean = [];
         if (tgChatId) keysToClean.push(`push_sub:${tgChatId}`);
-        if (newGradeInfo?.userName) keysToClean.push(`push_sub:${String(newGradeInfo.userName).trim().toLowerCase()}`);
         subrequestsUsed++;
         const pushRes = await sendWebPushNotification(env, sub, {
           title: pushTitle,
@@ -3119,6 +3116,8 @@ async function handleDekanatRoutes(request, env, ctx) {
     let body;
     try { body = await request.json(); } catch { return json({ error: 'Bad JSON' }, 400); }
     const { user_name, user_pwd, userId } = body || {};
+    if (userId && String((await resolveVerifiedUser(body, request, env))?.id || '') !== String(userId))
+      return json({error:'AUTH_REQUIRED'},401);
 
     if (!user_name || !user_pwd) {
       return json({ ok: false, error: 'Вкажіть прізвище та пароль (№ залікової книжки)' }, 400);
@@ -3164,14 +3163,9 @@ async function handleDekanatRoutes(request, env, ctx) {
     let { user_name, user_pwd, userId, forceRefresh, clientKnownKeys } = body || {};
     const sUid = userId ? String(userId) : null;
 
-    // Prevent IDOR: if caller did not supply user_pwd, verify ownership of userId via token/initData
-    if (!user_pwd) {
-      if (!sUid) return json({ ok: false, error: 'NO_CREDENTIALS' }, 401);
-      const authorized = await verifyUserAccess(sUid, body, request, env);
-      if (!authorized) {
-        return json({ ok: false, error: 'AUTH_REQUIRED' }, 401);
-      }
-    }
+    if (!sUid && !user_pwd) return json({error:'NO_CREDENTIALS'},401);
+    if (sUid && !(await verifyUserAccess(sUid, body, request, env)))
+      return json({ok:false,error:'AUTH_REQUIRED'},401);
 
     let cached = sUid ? memoryDekanatCache.get(sUid) : null;
     if ((!cached || forceRefresh) && kv && userId && !checkKvBlocked()) {
@@ -3238,6 +3232,7 @@ async function handleDekanatRoutes(request, env, ctx) {
         subreqCounter, cachedData: cached?.data, refreshPlan: Boolean(forceRefresh)
       });
 
+      if (forceRefresh && env.metrics) env.metrics.manual++;
       // Persist encrypted credentials only if missing, unencrypted, or actually changed (saves KV writes on cold starts!)
       if (body?.user_pwd && kv && userId && !checkKvBlocked()) {
         const sId = String(userId);
@@ -3345,12 +3340,13 @@ async function handleDekanatRoutes(request, env, ctx) {
   // 5. GET /dekanat/settings
   if (url.pathname === '/dekanat/settings' && request.method === 'GET') {
     const userId = url.searchParams.get('userId');
+    if (!(await verifyUserAccess(userId, {}, request, env))) return json({error:'Unauthorized'},401);
     const enabled = await areNotifsEnabled(env, userId);
     return json({ ok: true, notifsEnabled: enabled });
   }
 
-  // 6. POST/GET /dekanat/cron-run (protected admin trigger)
-  if (url.pathname === '/dekanat/cron-run' && (request.method === 'POST' || request.method === 'GET')) {
+  // 6. POST /dekanat/cron-run (protected admin trigger)
+  if (url.pathname === '/dekanat/cron-run' && request.method === 'POST') {
     let body = {};
     if (request.method === 'POST') { try { body = await request.json(); } catch {} }
     if (!(await verifyAdminAccess(body, request, env))) {
@@ -3363,17 +3359,18 @@ async function handleDekanatRoutes(request, env, ctx) {
       try { if (lastRunRaw) lastRun = JSON.parse(lastRunRaw); } catch {}
     }
     const res = await runDekanatAutoCheck(env, ctx, { force });
-    return json({ ...res, lastCronTrigger: lastRun });
+    const {users, ...totals} = res;
+    return json({ ...totals, lastCronTrigger: lastRun });
   }
 
-  // 7. POST/GET /dekanat/test-notify (protected admin trigger)
-  if (url.pathname === '/dekanat/test-notify' && (request.method === 'POST' || request.method === 'GET')) {
+  // 7. POST /dekanat/test-notify (protected admin trigger)
+  if (url.pathname === '/dekanat/test-notify' && request.method === 'POST') {
     let body = {};
     if (request.method === 'POST') { try { body = await request.json(); } catch {} }
     if (!(await verifyAdminAccess(body, request, env))) {
       return json({ ok: false, error: 'Unauthorized' }, 403);
     }
-    const targetId = url.searchParams.get('userId') || String(env?.ADMIN_USER_ID || '918235475');
+    const targetId = String(env.ADMIN_USER_ID);
     await notifyTelegramNewGrade(env, targetId, {
       subject: 'Фізика напівпровідників',
       teacher: 'проф. Корж',
@@ -3403,67 +3400,33 @@ async function handlePushRoutes(request, env, ctx) {
 
   // GET /push/vapid-key
   if (url.pathname === '/push/vapid-key' && request.method === 'GET') {
-    return json({ publicKey: env?.VAPID_PUBLIC_KEY || VAPID_PUBLIC_KEY });
+    return json({ publicKey: env?.VAPID_PUBLIC_KEY });
   }
 
-  // POST /push/subscribe
-  if (url.pathname === '/push/subscribe' && request.method === 'POST') {
-    let body;
-    try { body = await request.json(); } catch { return json({ error: 'Bad JSON' }, 400); }
-    const { userId, userName, subscription } = body || {};
-    if (!subscription || !subscription.endpoint) {
-      return json({ error: 'Missing subscription' }, 400);
+  if (['/push/subscribe','/push/unsubscribe','/push/test'].includes(url.pathname) && request.method === 'POST') {
+    const body = await request.json().catch(()=>null);
+    const user = await resolveVerifiedUser(body,request,env);
+    if (!user || String(user.id) !== String(body?.userId)) return json({error:'Unauthorized'},401);
+    const key = 'push_sub:'+user.id;
+    if (!kv || checkKvBlocked()) return json({error:'Unavailable'},503);
+    if (url.pathname === '/push/unsubscribe') {
+      await kv.delete(key);
+      return json({ok:true});
     }
-    const uid = userId ? String(userId) : 'anon';
-    if (kv && !checkKvBlocked()) {
-      await globalSafeKvPut(kv, `push_sub:${uid}`, JSON.stringify(subscription), { expirationTtl: 31536000 });
-      if (userName && String(userName).trim()) {
-        await globalSafeKvPut(kv, `push_sub:${String(userName).trim().toLowerCase()}`, JSON.stringify(subscription), { expirationTtl: 31536000 });
-      }
+    if (url.pathname === '/push/subscribe') {
+      const sub = body.subscription;
+      if (!validPushEndpoint(sub?.endpoint) || !sub.keys?.auth || !sub.keys?.p256dh)
+        return json({error:'Invalid subscription'},400);
+      const encoded = JSON.stringify(sub);
+      if (await kv.get(key) !== encoded) await kv.put(key,encoded,{expirationTtl:31536000});
+      return json({ok:true});
     }
-    return json({ ok: true });
-  }
-
-  // POST /push/unsubscribe
-  if (url.pathname === '/push/unsubscribe' && request.method === 'POST') {
-    let body;
-    try { body = await request.json(); } catch { body = {}; }
-    const { userId, userName } = body || {};
-    const uid = userId ? String(userId) : 'anon';
-    if (kv && !checkKvBlocked()) {
-      await globalSafeKvDelete(kv, `push_sub:${uid}`);
-      if (userName && String(userName).trim()) {
-        await globalSafeKvDelete(kv, `push_sub:${String(userName).trim().toLowerCase()}`);
-      }
-    }
-    return json({ ok: true });
-  }
-
-  // POST /push/test
-  if (url.pathname === '/push/test' && request.method === 'POST') {
-    let body;
-    try { body = await request.json(); } catch { body = {}; }
-    const { userId, userName, subscription } = body || {};
-    let sub = subscription;
-    if (!sub && userId && kv) {
-      const raw = await globalSafeKvGet(kv, `push_sub:${userId}`);
-      if (raw) sub = JSON.parse(raw);
-    }
-    if (!sub && userName && kv) {
-      const raw = await globalSafeKvGet(kv, `push_sub:${String(userName).trim().toLowerCase()}`);
-      if (raw) sub = JSON.parse(raw);
-    }
-    if (!sub) return json({ ok: false, error: 'No subscription found' }, 404);
-
-    const keysToClean = [];
-    if (userId) keysToClean.push(`push_sub:${userId}`);
-    if (userName) keysToClean.push(`push_sub:${String(userName).trim().toLowerCase()}`);
-    const pushResult = await sendWebPushNotification(env, sub, {
-      title: 'Розклад ФЕП | Деканат',
-      body: '🔔 Тестове сповіщення успішно налаштовано на твоєму iPhone!',
-      url: './#grades'
-    }, keysToClean);
-    return json({ ok: pushResult.ok, pushResult, endpoint: sub.endpoint });
+    const raw = await kv.get(key);
+    if (!raw) return json({ok:false,error:'No subscription found'},404);
+    const result = await sendWebPushNotification(env,JSON.parse(raw),{
+      title:'Розклад ФЕП | Деканат', body:'🔔 Тестове сповіщення', url:'./#grades'
+    },[key]);
+    return json({ok:result.ok, status:result.status});
   }
 
   // GET /push/list (protected admin endpoint)
@@ -3471,9 +3434,9 @@ async function handlePushRoutes(request, env, ctx) {
     if (!(await verifyAdminAccess({}, request, env))) {
       return json({ error: 'Unauthorized' }, 403);
     }
-    if (!kv) return json({ keys: [] });
+    if (!kv) return json({ count: 0 });
     const listed = await kv.list({ prefix: 'push_sub:' });
-    return json({ keys: (listed.keys || []).map(k => k.name) });
+    return json({ count: listed.keys.length });
   }
 
   return json({ error: 'Not found' }, 404);
@@ -3529,222 +3492,6 @@ function normGroup(g) {
   s = s.replace(/[\s\-_]/g, "");
   s = s.replace(/[сcs]$/g, "");
   return s;
-}
-
-// In-memory stores for auth linking
-const memoryCodeTokens = new Map(); // code -> { status, userData, expiresAt }
-const memoryLinkTokens = new Map(); // token -> { userData, expiresAt }
-
-async function storeAuthCode(code, statusOrData, ttlSeconds = 600, env = null) {
-  const expiresAt = Date.now() + ttlSeconds * 1000;
-  const isConfirmed = typeof statusOrData === "object" && statusOrData !== null;
-  const status = isConfirmed ? "confirmed" : String(statusOrData);
-  const userDataStr = isConfirmed ? JSON.stringify(statusOrData) : "";
-
-  // 1. RAM store
-  memoryCodeTokens.set(code, {
-    status,
-    userData: userDataStr,
-    expiresAt,
-  });
-
-  // 2. Safe KV store
-  if (env?.PREFS_KV) {
-    const kvVal = isConfirmed ? userDataStr : status;
-    await globalSafeKvPut(env.PREFS_KV, `code_token:${code}`, kvVal, { expirationTtl: ttlSeconds });
-  }
-
-  // 3. Firestore store (cross-edge persistent, generous free quotas)
-  const apiKey = getFirestoreApiKey(env);
-  if (apiKey) {
-    try {
-      await fetch(
-        `https://firestore.googleapis.com/v1/projects/telegram-xmice/databases/(default)/documents/auth_codes/${code}?key=${apiKey}`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            fields: {
-              status: { stringValue: status },
-              userData: { stringValue: userDataStr },
-              expiresAt: { integerValue: String(expiresAt) },
-            },
-          }),
-        }
-      );
-    } catch (e) {
-      console.warn("storeAuthCode Firestore write error:", e);
-    }
-  }
-}
-
-async function getAuthCode(code, env = null) {
-  const now = Date.now();
-
-  // 1. Check RAM — only return immediately if already confirmed
-  if (memoryCodeTokens.has(code)) {
-    const item = memoryCodeTokens.get(code);
-    if (item && item.expiresAt > now) {
-      if (item.status === "confirmed") {
-        return item;
-      }
-    } else {
-      memoryCodeTokens.delete(code);
-    }
-  }
-
-  // 2. Check KV for confirmed state
-  if (env?.PREFS_KV && !checkKvBlocked()) {
-    try {
-      const raw = await globalSafeKvGet(env.PREFS_KV, `code_token:${code}`);
-      if (raw && raw !== "__pending__") {
-        const item = { status: "confirmed", userData: raw, expiresAt: now + 600000 };
-        memoryCodeTokens.set(code, item);
-        return item;
-      }
-    } catch {}
-  }
-
-  // 3. Check Firestore (authoritative cross-isolate state)
-  const apiKey = getFirestoreApiKey(env);
-  if (apiKey) {
-    try {
-      const res = await fetch(
-        `https://firestore.googleapis.com/v1/projects/telegram-xmice/databases/(default)/documents/auth_codes/${code}?key=${apiKey}`,
-        { signal: AbortSignal.timeout(3000) }
-      );
-      if (res.ok) {
-        const data = await res.json();
-        const exp = Number(data?.fields?.expiresAt?.integerValue || 0);
-        if (exp > now || exp === 0) {
-          const status = data?.fields?.status?.stringValue || "";
-          const userData = data?.fields?.userData?.stringValue || "";
-          const item = { status, userData, expiresAt: exp || (now + 600000) };
-          if (status === "confirmed") {
-            memoryCodeTokens.set(code, item);
-          }
-          return item;
-        }
-      }
-    } catch (e) {
-      console.warn("getAuthCode Firestore read error:", e);
-    }
-  }
-
-  // 4. If neither KV nor Firestore has confirmed, fallback to pending from RAM or KV
-  if (memoryCodeTokens.has(code)) {
-    const item = memoryCodeTokens.get(code);
-    if (item && item.expiresAt > now) return item;
-  }
-
-  if (env?.PREFS_KV && !checkKvBlocked()) {
-    try {
-      const raw = await globalSafeKvGet(env.PREFS_KV, `code_token:${code}`);
-      if (raw === "__pending__") {
-        return { status: "__pending__", userData: "", expiresAt: now + 600000 };
-      }
-    } catch {}
-  }
-
-  return null;
-}
-
-async function deleteAuthCode(code, env = null) {
-  memoryCodeTokens.delete(code);
-  if (env?.PREFS_KV) {
-    await globalSafeKvDelete(env.PREFS_KV, `code_token:${code}`);
-  }
-  const apiKey = getFirestoreApiKey(env);
-  if (apiKey) {
-    try {
-      await fetch(
-        `https://firestore.googleapis.com/v1/projects/telegram-xmice/databases/(default)/documents/auth_codes/${code}?key=${apiKey}`,
-        { method: "DELETE" }
-      );
-    } catch {}
-  }
-}
-
-async function storeLinkToken(token, userDataObj, ttlSeconds = 600, env = null) {
-  const expiresAt = Date.now() + ttlSeconds * 1000;
-  const userDataStr = typeof userDataObj === "string" ? userDataObj : JSON.stringify(userDataObj);
-  memoryLinkTokens.set(token, { userData: userDataStr, expiresAt });
-  if (env?.PREFS_KV) {
-    await globalSafeKvPut(env.PREFS_KV, `link_token:${token}`, userDataStr, { expirationTtl: ttlSeconds });
-  }
-
-  const apiKey = getFirestoreApiKey(env);
-  if (apiKey) {
-    try {
-      await fetch(
-        `https://firestore.googleapis.com/v1/projects/telegram-xmice/databases/(default)/documents/link_tokens/${token}?key=${apiKey}`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            fields: {
-              userData: { stringValue: userDataStr },
-              expiresAt: { integerValue: String(expiresAt) },
-            },
-          }),
-        }
-      );
-    } catch {}
-  }
-}
-
-async function getLinkToken(token, env = null) {
-  const now = Date.now();
-  if (memoryLinkTokens.has(token)) {
-    const item = memoryLinkTokens.get(token);
-    if (item.expiresAt > now) return item.userData;
-    memoryLinkTokens.delete(token);
-  }
-
-  if (env?.PREFS_KV && !checkKvBlocked()) {
-    try {
-      const raw = await globalSafeKvGet(env.PREFS_KV, `link_token:${token}`);
-      if (raw) return raw;
-    } catch {}
-  }
-
-  const apiKey = getFirestoreApiKey(env);
-  if (apiKey) {
-    try {
-      const res = await fetch(
-        `https://firestore.googleapis.com/v1/projects/telegram-xmice/databases/(default)/documents/link_tokens/${token}?key=${apiKey}`
-      );
-      if (res.ok) {
-        const data = await res.json();
-        const exp = Number(data?.fields?.expiresAt?.integerValue || 0);
-        if (exp > now || exp === 0) {
-          const userData = data?.fields?.userData?.stringValue || "";
-          if (userData) {
-            memoryLinkTokens.set(token, { userData, expiresAt: exp || (now + 600000) });
-            return userData;
-          }
-        }
-      }
-    } catch {}
-  }
-
-  return null;
-}
-
-async function deleteLinkToken(token, env = null) {
-  memoryLinkTokens.delete(token);
-  if (env?.PREFS_KV && !checkKvBlocked()) {
-    await globalSafeKvDelete(env.PREFS_KV, `link_token:${token}`);
-  }
-  const apiKey = getFirestoreApiKey(env);
-  if (apiKey) {
-    try {
-      await fetch(
-        `https://firestore.googleapis.com/v1/projects/telegram-xmice/databases/(default)/documents/link_tokens/${token}?key=${apiKey}`,
-        { method: "DELETE" }
-      );
-    } catch {}
-  }
 }
 
 async function storeSupMessage(msgId, targetUserId, env = null) {
@@ -3814,6 +3561,17 @@ async function getSupMessage(msgId, env = null) {
 
 export default {
   async fetch(request, env, ctx) {
+    return system.measured('http',env,ctx, scoped => handleRequest(request,scoped,ctx));
+  },
+  async scheduled(event, env, ctx) {
+    return system.measured('cron',env,ctx, scoped => scheduledChecks(event,scoped,ctx));
+  },
+  async queue(batch, env, ctx) {
+    return system.measured('consumed',env,ctx, scoped => consumeChecks(batch,scoped,ctx));
+  }
+};
+
+async function handleRequest(request, env, ctx) {
     const url = new URL(request.url);
 
     if (request.method === "OPTIONS") {
@@ -3822,6 +3580,22 @@ export default {
       });
     }
 
+    if (url.pathname === '/api/admin/users') {
+      if (!await verifyAdminAccess({},request,env)) return json({error:'Unauthorized'},403);
+      const key = getFirestoreApiKey(env);
+      if (request.method === 'GET') return json({documents:adminUsers.directory(await fetchAllFirestoreUsers(key))});
+      if (request.method === 'POST') {
+        const ok = await adminUsers.unlink(key,await request.json().catch(()=>null));
+        return json({ok},ok?200:400);
+      }
+      return json({error:'Method not allowed'},405);
+    }
+    if (url.pathname === '/api/admin/system') {
+      if (request.method !== 'GET') return json({error:'Method not allowed'},405);
+      if (!await verifyAdminAccess({},request,env)) return json({error:'Unauthorized'},403);
+      if (!env.SYSTEM_DB) return json({error:'Monitoring unavailable'},503);
+      return json(await system.snapshot(env.SYSTEM_DB));
+    }
     const scheduleResponse = await handleScheduleRoutes(request, env, ctx);
     if (scheduleResponse) return scheduleResponse;
 
@@ -3855,149 +3629,31 @@ export default {
           first_name: verified.first_name || "",
           last_name: verified.last_name || "",
           username: verified.username || "",
-          photo_url: verified.photo_url || (env.WORKER_URL ? `${env.WORKER_URL}/avatar/${verified.id}` : ""),
+          photo_url: verified.photo_url || await signedAvatar(verified.id,env),
           sessionToken
         }
       });
     }
 
-    // --- /auth endpoint for browser URL links (?tg_token=...) ---
-    if (url.pathname === "/auth" && request.method === "GET") {
-      const token = url.searchParams.get("token");
-      if (!token) {
-        return new Response(JSON.stringify({ error: "Missing token" }), {
-          status: 400,
-          headers: { "Content-Type": "application/json", ...CORS_HEADERS }
-        });
-      }
-
-      try {
-        const raw = await getLinkToken(token, env);
-        if (!raw) {
-          return new Response(JSON.stringify({ error: "Token not found or expired" }), {
-            status: 404,
-            headers: {
-              "Content-Type": "application/json",
-              ...CORS_HEADERS,
-            },
-          });
-        }
-
-        await deleteLinkToken(token, env);
-        let outStr = raw;
-        try {
-          const parsed = JSON.parse(raw);
-          if (parsed && parsed.id && !parsed.sessionToken) {
-            parsed.sessionToken = await signSessionToken(parsed.id, parsed.username || "", env);
-            outStr = JSON.stringify(parsed);
-          }
-        } catch {}
-
-        return new Response(outStr, {
-          headers: {
-            "Content-Type": "application/json",
-            ...CORS_HEADERS,
-          },
-        });
-      } catch (e) {
-        console.error("Auth endpoint error:", e);
-        return new Response(JSON.stringify({ error: "Internal error" }), {
-          status: 500,
-          headers: { "Content-Type": "application/json", ...CORS_HEADERS }
-        });
-      }
+    if (url.pathname === '/gen-code' && request.method === 'POST') {
+      return json({ok:true,...await login.issue(env.SYSTEM_DB)});
     }
-
-    // --- /gen-code: Web site initiates link request by generating a 6-digit code ---
-    if (url.pathname === "/gen-code" && request.method === "POST") {
-      let body;
-      try { body = await request.json(); }
-      catch {
-        return new Response(JSON.stringify({ error: "Bad JSON" }), {
-          status: 400,
-          headers: { "Content-Type": "application/json", ...CORS_HEADERS }
-        });
-      }
-
-      const code = String(body?.code ?? "").trim();
-      if (!/^\d{6}$/.test(code)) {
-        return new Response(JSON.stringify({ error: "Invalid code format" }), {
-          status: 400,
-          headers: {
-            "Content-Type": "application/json",
-            ...CORS_HEADERS,
-          },
-        });
-      }
-
-      try {
-        await storeAuthCode(code, "__pending__", 600, env);
-        return new Response(JSON.stringify({ ok: true }), {
-          headers: {
-            "Content-Type": "application/json",
-            ...CORS_HEADERS,
-          },
-        });
-      } catch (e) {
-        console.error("gen-code endpoint error:", e);
-        return new Response(JSON.stringify({ error: "Internal error" }), {
-          status: 500,
-          headers: { "Content-Type": "application/json", ...CORS_HEADERS }
-        });
-      }
-    }
-
-    // --- /auth-code: Web site polls this endpoint to check if code has been confirmed by user in Telegram ---
-    if (url.pathname === "/auth-code" && request.method === "GET") {
-      const code = url.searchParams.get("code");
-      if (!code || !/^\d{6}$/.test(String(code).trim())) {
-        return new Response(JSON.stringify({ error: "Bad code" }), {
-          status: 400,
-          headers: { "Content-Type": "application/json", ...CORS_HEADERS }
-        });
-      }
-
-      const cleanCode = String(code).trim();
-      try {
-        const item = await getAuthCode(cleanCode, env);
-        if (!item || item.status === "__pending__" || !item.userData) {
-          return new Response(JSON.stringify({ error: "Code not found or not confirmed" }), {
-            status: 404,
-            headers: {
-              "Content-Type": "application/json",
-              ...CORS_HEADERS,
-            },
-          });
-        }
-
-        // Successfully confirmed! Attach signed sessionToken and return user profile.
-        let outStr = item.userData;
-        try {
-          const parsed = JSON.parse(item.userData);
-          if (parsed && parsed.id && !parsed.sessionToken) {
-            parsed.sessionToken = await signSessionToken(parsed.id, parsed.username || "", env);
-            outStr = JSON.stringify(parsed);
-          }
-        } catch {}
-        return new Response(outStr, {
-          headers: {
-            "Content-Type": "application/json",
-            ...CORS_HEADERS,
-          },
-        });
-      } catch (e) {
-        console.error("auth-code endpoint error:", e);
-        return new Response(JSON.stringify({ error: "Internal error" }), {
-          status: 500,
-          headers: { "Content-Type": "application/json", ...CORS_HEADERS }
-        });
-      }
+    if (url.pathname === '/auth' || url.pathname === '/auth-code') {
+      const direct = url.pathname === '/auth';
+      const body = request.method === 'POST' ? await request.json().catch(()=>({})) : {};
+      const identity = direct
+        ? await login.redeem(env.SYSTEM_DB,url.searchParams.get('token'),'link')
+        : await login.redeem(env.SYSTEM_DB,body?.code,body?.proof);
+      if (!identity) return json({error:'Not confirmed'},404);
+      return json({...identity,sessionToken:await signSessionToken(identity.id,identity.username,env)});
     }
 
     if (url.pathname.startsWith("/avatar/")) {
       const userId = url.pathname.split("/")[2];
       const token = env.BOT_TOKEN;
-      if (!userId || !token) return new Response("Not found", { status: 404 });
+      if (!token || !/^\d+$/.test(userId) ||
+          !timingSafeEqualStr(url.searchParams.get('sig') || '',await hmacSha256Hex(token,'avatar:'+userId)))
+        return new Response("Not found", {status:404});
 
       // 1. Instant RAM Cache for avatar (0ms)
       if (memoryAvatarCache.has(userId)) {
@@ -4006,7 +3662,7 @@ export default {
           return new Response(cached.buffer, {
             headers: {
               "Content-Type": cached.contentType || "image/jpeg",
-              "Cache-Control": "public, max-age=3600, s-maxage=21600",
+              "Cache-Control": "private, max-age=3600",
               ...CORS_HEADERS,
             },
           });
@@ -4048,7 +3704,7 @@ export default {
         return new Response(imgBuffer, {
           headers: {
             "Content-Type": contentType,
-            "Cache-Control": "public, max-age=3600, s-maxage=21600",
+            "Cache-Control": "private, max-age=3600",
             ...CORS_HEADERS,
           },
         });
@@ -4159,7 +3815,7 @@ export default {
         } catch {}
       }
 
-      return jsonRes({ ok: true, donors: list || [] });
+      return jsonRes({ok:true,donors:list.map(({name,group,badge,stars})=>({name,group,badge,stars}))});
     }
 
     if (url.pathname === "/create-stars-invoice" && request.method === "POST") {
@@ -4176,7 +3832,10 @@ export default {
       let body;
       try { body = await request.json(); } catch { return jsonRes({ error: "Bad JSON" }, 400); }
 
-      const stars = Number(body?.stars) || 5;
+      const actor = await resolveVerifiedUser(body,request,env);
+      if (!actor || String(actor.id) !== String(body?.uid)) return jsonRes({error:'Unauthorized'},401);
+      const stars = Number(body?.stars);
+      if (!Number.isSafeInteger(stars) || stars < 1 || stars > 10000) return jsonRes({error:'Invalid amount'},400);
       const uid = String(body?.uid || "").trim();
 
       const title = stars === 1 ? "Кава для розкладу" : stars <= 5 ? "Піца для розкладу" : stars <= 15 ? "Меценат ФЕП" : "Легенда факультету";
@@ -4206,6 +3865,7 @@ export default {
     }
 
     if (url.pathname === "/sync-bot-groups") {
+      if (request.method !== 'POST' || !(await verifyAdminAccess({},request,env))) return json({error:'Unauthorized'},403);
       const kv = env.PREFS_KV;
       const jsonRes = (data, status = 200) => new Response(JSON.stringify(data), {
         status,
@@ -4518,14 +4178,11 @@ export default {
       return new Response("OK");
     }
 
-    if (request.method !== "POST") return new Response("OK");
+    if (request.method !== "POST") return new Response(url.pathname === '/' ? 'OK' : 'Not found',{status:url.pathname === '/' ? 200 : 404});
 
-    // Optional Telegram Webhook Secret Token verification (prevents forged webhook updates)
-    if (env?.WEBHOOK_SECRET) {
-      const tgSecret = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
-      if (!timingSafeEqualStr(tgSecret, String(env.WEBHOOK_SECRET))) {
-        return new Response("Forbidden", { status: 403 });
-      }
+    const tgSecret = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
+    if (!env.WEBHOOK_SECRET || !timingSafeEqualStr(tgSecret,env.WEBHOOK_SECRET)) {
+      return new Response("Forbidden", { status: 403 });
     }
 
     try {
@@ -5335,51 +4992,6 @@ export default {
         } catch {}
       }
 
-      if (!gradesData && env.FIREBASE_API_KEY && userId) {
-        try {
-          const url = `https://firestore.googleapis.com/v1/projects/telegram-xmice/databases/(default)/documents/users/${userId}?key=${env.FIREBASE_API_KEY}`;
-          const res = await fetch(url, { signal: AbortSignal.timeout(3000) });
-          if (res.ok) {
-            const doc = await res.json();
-            const df = doc.fields?.dekanat?.mapValue?.fields;
-            if (df) {
-              const dataMap = df.data?.mapValue?.fields;
-              if (dataMap) {
-                gradesData = {
-                  studentName: dataMap.studentName?.stringValue || df.userName?.stringValue || "Студент",
-                  group: dataMap.group?.stringValue || prefs?.group || "",
-                  average: dataMap.average?.stringValue || "0",
-                  subjects: []
-                };
-                const rawSubs = dataMap.subjects?.arrayValue?.values || [];
-                for (const sv of rawSubs) {
-                  const sf = sv.mapValue?.fields;
-                  if (!sf) continue;
-                  const subj = {
-                    subject: sf.subject?.stringValue || "",
-                    total: Number(sf.total?.integerValue || sf.total?.stringValue || 0),
-                    ects: sf.ects?.stringValue || "",
-                    teacher: sf.teacher?.stringValue || "",
-                    grades: []
-                  };
-                  const rawGrades = sf.grades?.arrayValue?.values || [];
-                  for (const gv of rawGrades) {
-                    const gf = gv.mapValue?.fields;
-                    if (gf) {
-                      subj.grades.push({
-                        category: gf.category?.stringValue || "",
-                        value: Number(gf.value?.integerValue || gf.value?.stringValue || 0)
-                      });
-                    }
-                  }
-                  gradesData.subjects.push(subj);
-                }
-              }
-            }
-          }
-        } catch {}
-      }
-
       return gradesData;
     };
 
@@ -5446,11 +5058,6 @@ const editPlain = (chatId, msgId, text, reply_markup) =>
 
     
 
-    const getStableAvatarUrl = (userId) => {
-      if (!WORKER_URL) return "";
-      return `${WORKER_URL}/avatar/${userId}`;
-    };
-
     const saveUserToFirebase = async (from, explicitGroup = null) => {
       if (!from?.id) return;
       const uidStr = String(from.id);
@@ -5464,7 +5071,7 @@ const editPlain = (chatId, msgId, text, reply_markup) =>
       memoryUserLastSaved.set(uidStr, Date.now());
 
       try {
-        const photo_url = getStableAvatarUrl(uidStr);
+        const photo_url = await signedAvatar(uidStr,env);
         let userGroup = explicitGroup;
         if (!userGroup) {
           const p = await getPrefs(from.id);
@@ -6492,10 +6099,8 @@ const editPlain = (chatId, msgId, text, reply_markup) =>
 
     // Admin interactive callbacks (works in both support group and private messages)
     if (cb && cb.data && cb.data.startsWith("adm:")) {
-      const isXmice = (fromUser?.username ?? "").toLowerCase().replace("@", "") === "xmice" || userId === ADMIN_USER_ID;
-      const isGroup = isSupportGroup(chatId);
-
-      if (!isGroup && !isXmice) {
+      const isXmice = userId === ADMIN_USER_ID;
+      if (!isXmice) {
         await answer(cb.id, "⛔ Немає доступу");
         return new Response("OK");
       }
@@ -7273,7 +6878,7 @@ if (data === "link:site") {
 
     const prefs = await getPrefs(userId);
     const BROADCAST_PASSWORD = env?.BROADCAST_PASSWORD;
-    const isXmice = (fromUser?.username ?? "").toLowerCase().replace("@", "") === "xmice" || userId === ADMIN_USER_ID;
+    const isXmice = userId === ADMIN_USER_ID;
 
     // Check active direct chat session for admin in private chat
     if (isXmice) {
@@ -7443,10 +7048,13 @@ if (data === "link:site") {
         name:         uFull,
         full_name:    uFull,
         display_name: uDisplay,
-        photo_url:    WORKER_URL ? `${WORKER_URL}/avatar/${msg.from.id}` : "",
+        photo_url:    await signedAvatar(msg.from.id,env),
       };
 
-      await storeAuthCode(linkCode, userData, 600, env);
+      if (!await login.confirm(env.SYSTEM_DB,linkCode,userData)) {
+        await sendPlain(chatId, "Код недійсний або вже використаний. Створи новий код на сайті.");
+        return;
+      }
       if (ctx?.waitUntil) ctx.waitUntil(saveUserToFirebase(msg.from));
       else saveUserToFirebase(msg.from).catch(() => {});
 
@@ -7476,32 +7084,14 @@ if (data === "link:site") {
     };
 
     const candidateCode = extractCandidateCode(text);
-    if (candidateCode) {
-      const item = await getAuthCode(candidateCode, env);
-      if (!item) {
-        await sendPlain(
-          chatId,
-          "⚠️ Код не знайдено або термін його дії закінчився (10 хв).\nБудь ласка, натисніть «🔄 Новий код» на сайті та надішліть новий код сюди."
-        );
-        return new Response("OK");
-      }
-      if (item.status === "confirmed") {
-        await sendPlain(
-          chatId,
-          "✅ Цей код уже успішно підтверджено!\nПоверніться у браузер — ви вже увійшли на сайті."
-        );
-        return new Response("OK");
-      }
-      if (item.status === "__pending__") {
-        await confirmAccountLinking(candidateCode);
-        return new Response("OK");
-      }
+    if (candidateCode && msg?.chat?.type === 'private') {
+      await confirmAccountLinking(candidateCode);
+      return new Response("OK");
     }
 
     // 3. Browser direct link: /start link_...
     if (text.startsWith("/start link_")) {
-      const linkToken = text.replace("/start link_", "").trim();
-      if (linkToken) {
+      if (msg?.chat?.type === 'private') {
         const uFirst = msg.from.first_name ?? "";
         const uLast = msg.from.last_name ?? "";
         const uUser = (msg.from.username ?? "").replace(/^@/, "");
@@ -7515,10 +7105,10 @@ if (data === "link:site") {
           name:         uFull,
           full_name:    uFull,
           display_name: uDisplay,
-          photo_url:    WORKER_URL ? `${WORKER_URL}/avatar/${msg.from.id}` : "",
+          photo_url:    await signedAvatar(msg.from.id,env),
         };
 
-        await storeLinkToken(linkToken, userData, 600, env);
+        const linkToken = await login.link(env.SYSTEM_DB,userData);
         if (ctx?.waitUntil) ctx.waitUntil(saveUserToFirebase(msg.from));
         else saveUserToFirebase(msg.from).catch(() => {});
 
@@ -7683,26 +7273,35 @@ if (data === "link:site") {
       console.error("FATAL ERROR in bot update:", err);
       return new Response("OK");
     }
-  },
+}
 
-  // ─── CRON: auto-check Dekanat grades for all users ─────────────────────────
-  async scheduled(event, env, ctx) {
+async function scheduledChecks(event,env,ctx) {
     const now = Date.now();
     memoryCronLastRun = { ts: now, cron: event?.cron || '' };
     const minute = Math.floor((event.scheduledTime || now) / 60000);
     if (env?.PREFS_KV && !checkKvBlocked() && minute % 180 === 0) {
       await globalSafeKvPut(env.PREFS_KV, 'cron_last_run', JSON.stringify(memoryCronLastRun));
     }
+    if (env.SYSTEM_DB) ctx.waitUntil(system.maintenance(env,now).catch(()=>console.warn('[system] maintenance failed')));
     return dispatchGradeChecks(env, event.scheduledTime || now);
-  },
+}
 
-  async queue(batch, env, ctx) {
+async function consumeChecks(batch,env,ctx) {
     // max_batch_size=1 gives each pair its own external request budget.
     for (const message of batch.messages) {
       const keys = message.body.keys;
       const result = await runDekanatAutoCheck(env, ctx, {
         keys, skipMs: 0, reverse: message.attempts > 1
       });
+      const users = result.users || [];
+      const upstreamErrors = users.filter(u => u.partialFetch || (u.error && u.error !== 'AUTH_INVALID_CREDENTIALS'));
+      if (env.metrics) {
+        env.metrics.checks += users.filter(u => !u.error && !u.partialFetch && !u.skipped).length;
+        env.metrics.failures += users.filter(u => u.error || u.partialFetch).length;
+        if (env.metrics.checks) env.metrics.lastCheck = Date.now();
+        if (upstreamErrors.length || env.metrics.checks)
+          await system.report(env.SYSTEM_DB,upstreamErrors.length > 0).catch(()=>console.warn('[system] health unavailable'));
+      }
       const failed = !result.ok || result.users?.some(u =>
         u.partialFetch || u.pendingCount || u.skipped === 'subrequest_budget' ||
         (u.error && u.error !== 'AUTH_INVALID_CREDENTIALS'));
@@ -7710,13 +7309,13 @@ if (data === "link:site") {
         console.warn('[grades] retry requested', {
           attempt: message.attempts, checked: result.checkedCount, requests: result.subrequestsUsed
         });
+        if (env.metrics) env.metrics.retried++;
         message.retry({ delaySeconds: 120 });
       } else {
         message.ack();
       }
     }
-  },
-};
+}
 
 // Stable minute buckets. Two complete night rounds start at 01:00 and 04:30 Kyiv.
 function gradeSlot({hour, minute}) {
@@ -7726,7 +7325,16 @@ function gradeSlot({hour, minute}) {
 }
 
 async function dispatchGradeChecks(env, scheduledTime) {
-  const slot = gradeSlot(getKyivDateParts(new Date(scheduledTime)));
+  const local = getKyivDateParts(new Date(scheduledTime));
+  let slot = gradeSlot(local);
+  if (slot !== null && env.SYSTEM_DB) {
+    const state = await system.health(env.SYSTEM_DB).catch(()=>null);
+    if (state?.until_ms > scheduledTime && (local.hour < 1 || local.hour >= 8)) {
+      // Serve all 20 buckets at half speed during a multi-batch failure.
+      if (local.minute % 2) return;
+      slot = Math.floor((local.hour*60+local.minute)/2)%20;
+    }
+  }
   if (slot === null) return;
   if (checkKvBlocked()) throw new Error('KV blocked');
   const keys = await getDekanatCredsKeyList(env.PREFS_KV);
@@ -7775,6 +7383,7 @@ async function syncGradeNotifications(env, userId, cached, freshData, counter, c
       known.add(key);
       waiting.delete(key);
       changed = true;
+      if (result.delivered && !result.alreadySent && env.metrics) env.metrics.sent++;
       deliveredAny ||= result.delivered;
     } else {
       if (result.pushDelivered) grade.skipPush = true;

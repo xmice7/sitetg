@@ -33,3 +33,8 @@ ADMIN_USER_ID = "918235475"
 FIREBASE_API_KEY = "AIzaSyBH8JKNOBWTjxSIiHNVI8LiwK8u9sPyVTo"
 
 
+
+[[d1_databases]]
+binding = "SYSTEM_DB"
+database_name = "sitetg-system"
+database_id = "42ff0e78-51b9-481d-bbcc-623974f714a1"

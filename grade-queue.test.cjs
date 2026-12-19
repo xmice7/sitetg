@@ -2,11 +2,11 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
-const source = fs.readFileSync(__dirname + '/worker.js', 'utf8')
+const source = fs.readFileSync(__dirname + '/worker.js', 'utf8').replace(/^import \* as .*$/gm, '')
   .replace('export default {', 'globalThis.worker = {');
 
 function runtime() {
-  const ctx = {console, TextDecoder, TextEncoder, URL, URLSearchParams, AbortSignal, crypto,
+  const ctx = {system:require('./system.mjs'),login:require('./login.mjs'),console, TextDecoder, TextEncoder, URL, URLSearchParams, AbortSignal, crypto,
     fetch: async () => { throw Error('No live requests in tests'); }};
   vm.runInNewContext(source, ctx);
   return ctx;
