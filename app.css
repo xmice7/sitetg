@@ -3274,3 +3274,9 @@ input[type=range].hue-slider::-moz-range-thumb {
 }
 #system-stats dd { max-width: 42vw; overflow-wrap: anywhere; }
 #system-stats progress { display:block; width:100%; height:7px; margin-top:3px; }
+
+.grades-recovery { margin: 12px 0; font-size: 14px; line-height: 1.45; color: var(--text-main); }
+.grades-recovery summary { cursor: pointer; padding: 8px 0; font-weight: 600; }
+.grades-recovery summary, .grades-recovery a { color: var(--primary); }
+.grades-recovery p { margin: 6px 0 10px; }
+.grades-recovery a { text-decoration: underline; text-underline-offset: 2px; }
