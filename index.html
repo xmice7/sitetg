@@ -830,6 +830,8 @@
 
                 <div id="grades-auth-error" class="grades-error-banner" style="display:none;"></div>
 
+                <button type="button" id="btn-grades-reauth-tg" class="grades-tool-chip" style="display:none;width:100%;justify-content:center;margin:0 0 12px;padding:11px 14px;border-color:rgba(59,130,246,0.35);background:rgba(59,130,246,0.12);color:var(--primary);font-weight:700;">✈️ Підтвердити Telegram (поверне журнал автоматично)</button>
+
                 <button type="button" id="btn-grades-login" class="btn-grades-action">
                     <span id="grades-login-btn-text" style="display:flex;align-items:center;justify-content:center;gap:8px;">
                         <span>Увійти та синхронізувати</span>
@@ -1412,6 +1414,7 @@
                     <span id="cloud-sync-status-badge" style="font-size:11px;font-weight:700;padding:4px 8px;border-radius:8px;background:rgba(59,130,246,0.12);color:var(--primary);white-space:nowrap;">Готово</span>
                 </div>
 
+                <button type="button" id="btn-tg-reauth-settings" class="ios-action-button" style="width:100%;margin-top:6px;display:none;background:rgba(59,130,246,0.14);color:var(--primary);border:1px solid rgba(59,130,246,0.28);">✈️ Підтвердити вхід у Telegram</button>
                 <button type="button" id="btn-cloud-sync-now" class="ios-action-button ios-btn-gray" style="width:100%;margin-top:6px;">
                     <span>🔄 Синхронізувати зараз</span>
                 </button>
@@ -2184,7 +2187,8 @@ function isUserAdmin() {
     } catch(e) {}
     try {
         const cached = JSON.parse(localStorage.getItem('tg_user_cache') || 'null');
-        if (cached && cached.sessionToken) {
+        const sessionTok = (cached && cached.sessionToken) || storage.get('app_session_token', '');
+        if (cached && sessionTok) {
             const un = (cached.username || '').toLowerCase().replace('@', '');
             if ((cached.id && ADMIN_IDS.includes(String(cached.id)))) {
                 storage.set('admin_unlocked_xmice', 'true');
@@ -4209,6 +4213,27 @@ function initNewSettings() {
         subEl.textContent = sub;
 
         renderDevicesUI(user);
+
+        const reauthBtn = document.getElementById('btn-tg-reauth-settings');
+        if (reauthBtn) {
+            const tgWa = window.Telegram && window.Telegram.WebApp;
+            const isMini = !!(tgWa && tgWa.initData && tgWa.initData.length > 10);
+            const auth = typeof getClientAuthPayload === 'function' ? getClientAuthPayload() : { initData: '', sessionToken: '' };
+            const needsReauth = !isMini && !auth.initData && !auth.sessionToken;
+            reauthBtn.style.display = needsReauth ? 'block' : 'none';
+            if (needsReauth) {
+                let hasId = false;
+                try { hasId = !!JSON.parse(localStorage.getItem('tg_user_cache') || 'null')?.id; } catch {}
+                reauthBtn.textContent = hasId ? '✈️ Оновити сесію Telegram' : '✈️ Привʼязати Telegram';
+            }
+            if (!reauthBtn.dataset.bound) {
+                reauthBtn.dataset.bound = '1';
+                reauthBtn.addEventListener('click', () => {
+                    if (typeof els !== 'undefined' && els.settingsModal) els.settingsModal.classList.remove('active');
+                    if (window.openTgAuthSheet) window.openTgAuthSheet();
+                });
+            }
+        }
     }
     window.syncProfileBannerUI = syncProfileBannerUI;
 
@@ -7513,18 +7538,46 @@ function initDekanatGrades() {
         showView('dashboard');
     }
 
+    const reauthTgBtn = document.getElementById('btn-grades-reauth-tg');
+    if (reauthTgBtn) {
+        reauthTgBtn.addEventListener('click', () => {
+            if (window.openTgAuthSheet) window.openTgAuthSheet();
+        });
+    }
+
+    function hasVerifiedTelegramAuth() {
+        const uid = getTelegramUserId();
+        const a = getClientAuthPayload();
+        return Boolean(uid && (a.initData || a.sessionToken));
+    }
+
+    function updateGradesReauthHint() {
+        if (!reauthTgBtn) return;
+        const tgWa = window.Telegram && window.Telegram.WebApp;
+        const isMini = !!(tgWa && tgWa.initData && tgWa.initData.length > 10);
+        let hasLegacyUser = false;
+        try { hasLegacyUser = !!JSON.parse(localStorage.getItem('tg_user_cache') || 'null')?.id; } catch {}
+        reauthTgBtn.style.display = (!isMini && hasLegacyUser && !hasVerifiedTelegramAuth()) ? 'inline-flex' : 'none';
+    }
+
     async function loadDashboard() {
         const storedName = localStorage.getItem('dekanat_user_name');
         const storedTok = localStorage.getItem('dekanat_auth_token');
         const storedPwd = sessionStorage.getItem('dekanat_user_pwd');
 
         if (!storedName || (!storedTok && !storedPwd)) {
+            if (hasVerifiedTelegramAuth()) {
+                showView('loading');
+                loadGrades(false, { silentRestore: true });
+                return;
+            }
             try {
                 const tgUser = (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.initDataUnsafe && window.Telegram.WebApp.initDataUnsafe.user) || null;
                 if (tgUser && tgUser.last_name && userNameInput && !userNameInput.value) {
                     userNameInput.value = tgUser.last_name;
                 }
             } catch(e) {}
+            updateGradesReauthHint();
             showView('auth');
             return;
         }
@@ -7562,17 +7615,24 @@ function initDekanatGrades() {
     }
 
     async function loadGrades(forceRefresh) {
-        const storedName = localStorage.getItem('dekanat_user_name');
+        const opts = arguments[1] || {};
+        const storedName = localStorage.getItem('dekanat_user_name') || '';
         const storedTok = localStorage.getItem('dekanat_auth_token') || '';
         const storedPwd = sessionStorage.getItem('dekanat_user_pwd') || '';
         const userId = getTelegramUserId();
+        const verifiedTg = hasVerifiedTelegramAuth();
+        const silentRestore = !!opts.silentRestore;
+        const background = !!opts.background;
 
-        if (!storedName || (!storedTok && !storedPwd)) {
-            showView('auth');
-            return;
+        if (!verifiedTg && (!storedName || (!storedTok && !storedPwd))) {
+            if (!background) {
+                updateGradesReauthHint();
+                showView('auth');
+            }
+            return false;
         }
 
-        if (refreshBtn) refreshBtn.classList.add('spinning');
+        if (refreshBtn && !background) refreshBtn.classList.add('spinning');
 
         let clientKnownKeys = [];
         try {
@@ -7597,15 +7657,16 @@ function initDekanatGrades() {
         try {
             const workerUrl = getDekanatWorkerUrl();
             const auth = getClientAuthPayload();
+            const sendUserId = (verifiedTg || Boolean(storedTok)) ? userId : null;
             const res = await fetch(`${workerUrl}/dekanat/grades`, {
                 method: 'POST',
                 headers: getClientAuthHeaders({ 'Content-Type': 'application/json' }),
                 body: JSON.stringify({
-                    user_name: storedName,
+                    ...(storedName ? { user_name: storedName } : {}),
                     ...(storedPwd ? { user_pwd: storedPwd } : {}),
                     ...(storedTok ? { dekanatToken: storedTok } : {}),
                     ...auth,
-                    userId,
+                    ...(sendUserId ? { userId: sendUserId } : {}),
                     forceRefresh,
                     isManual: forceRefresh,
                     clientKnownKeys
@@ -7613,57 +7674,99 @@ function initDekanatGrades() {
             });
 
             const json = await res.json();
-            if (refreshBtn) refreshBtn.classList.remove('spinning');
+            if (refreshBtn && !background) refreshBtn.classList.remove('spinning');
 
             if (json.ok && json.data) {
                 localStorage.setItem('dekanat_grades_cache', JSON.stringify(json.data));
                 localStorage.setItem('dekanat_last_sync', String(json.lastSync || Date.now()));
-                if (json.dekanatToken && userId) {
+                if (json.userName) {
+                    localStorage.setItem('dekanat_user_name', json.userName);
+                } else if (!localStorage.getItem('dekanat_user_name') && json.data.studentName) {
+                    localStorage.setItem('dekanat_user_name', json.data.studentName);
+                }
+                if (json.dekanatToken && sendUserId) {
                     localStorage.setItem('dekanat_auth_token', json.dekanatToken);
                     // Purge legacy plaintext password from browser storage once server encrypted session is active!
                     sessionStorage.removeItem('dekanat_user_pwd');
                 }
+                if (reauthTgBtn) reauthTgBtn.style.display = 'none';
+                if (authError) authError.style.display = 'none';
 
-
-                renderGradesData(json.data, !!json.offline, json.lastSync || Date.now());
-                if (forceRefresh && (json.offline || json.data.partialFetch)) {
-                    showGlobalToast('Не всі дані оновлено. Показано останні доступні оцінки.', '⚠️', 3500, 'warning');
-                } else if (forceRefresh) haptic('success');
+                if (background && !modal.classList.contains('active')) {
+                    updateCardPreview();
+                } else {
+                    renderGradesData(json.data, !!json.offline, json.lastSync || Date.now());
+                    if (forceRefresh && (json.offline || json.data.partialFetch)) {
+                        showGlobalToast('Не всі дані оновлено. Показано останні доступні оцінки.', '⚠️', 3500, 'warning');
+                    } else if (forceRefresh) haptic('success');
+                }
+                return true;
+            } else if (json.error === 'NO_CREDENTIALS' && silentRestore) {
+                if (!background) {
+                    updateGradesReauthHint();
+                    showView('auth');
+                }
+                return false;
             } else if (json.error === 'AUTH_REQUIRED') {
-                haptic('error');
-                localStorage.removeItem('dekanat_auth_token');
-                if (authError) {
-                    authError.textContent = '⚠️ Потрібно підтвердити вхід у Telegram-акаунт, після чого увійти в журнал.';
-                    authError.style.display = 'block';
+                if (!background) {
+                    haptic('error');
+                    if (storedTok) localStorage.removeItem('dekanat_auth_token');
+                    if (authError) {
+                        authError.textContent = '⚠️ Потрібно підтвердити вхід у Telegram-акаунт, після чого увійти в журнал.';
+                        authError.style.display = 'block';
+                    }
+                    updateGradesReauthHint();
+                    showView('auth');
                 }
-                showView('auth');
+                return false;
             } else if (json.error === 'AUTH_INVALID_CREDENTIALS' || json.error === 'NO_CREDENTIALS') {
-                haptic('error');
-                localStorage.removeItem('dekanat_auth_token');
-                if (authError) {
-                    authError.textContent = '⚠️ Сесію завершено або пароль змінено в Деканаті. Будь ласка, увійдіть повторно.';
-                    authError.style.display = 'block';
+                if (!background) {
+                    haptic('error');
+                    localStorage.removeItem('dekanat_auth_token');
+                    if (authError) {
+                        authError.textContent = '⚠️ Сесію завершено або пароль змінено в Деканаті. Будь ласка, увійдіть повторно.';
+                        authError.style.display = 'block';
+                    }
+                    updateGradesReauthHint();
+                    showView('auth');
                 }
-                showView('auth');
+                return false;
             } else {
                 const cached = readPlanGrades();
                 if (cached) {
-                    renderGradesData(cached, true, Number(localStorage.getItem('dekanat_last_sync') || '0'));
-                } else {
+                    if (!background || modal.classList.contains('active')) {
+                        renderGradesData(cached, true, Number(localStorage.getItem('dekanat_last_sync') || '0'));
+                    }
+                } else if (!background) {
                     showGlobalToast(json.error || 'Не вдалося завантажити журнал Деканату. Спробуйте пізніше.', '⚠️', 3500, 'warning');
                     showView('auth');
                 }
+                return false;
             }
         } catch(err) {
-            if (refreshBtn) refreshBtn.classList.remove('spinning');
+            if (refreshBtn && !background) refreshBtn.classList.remove('spinning');
             const cached = readPlanGrades();
             if (cached) {
-                renderGradesData(cached, true, Number(localStorage.getItem('dekanat_last_sync') || '0'));
-            } else {
+                if (!background || modal.classList.contains('active')) {
+                    renderGradesData(cached, true, Number(localStorage.getItem('dekanat_last_sync') || '0'));
+                }
+            } else if (!background) {
                 showView('auth');
             }
+            return false;
         }
     }
+
+    window.autoRestoreDekanatGrades = async () => {
+        if (!hasVerifiedTelegramAuth()) return false;
+        if (localStorage.getItem('dekanat_auth_token')) return true;
+        return await loadGrades(false, { silentRestore: true, background: true });
+    };
+    setTimeout(() => {
+        if (hasVerifiedTelegramAuth() && !localStorage.getItem('dekanat_auth_token')) {
+            window.autoRestoreDekanatGrades();
+        }
+    }, 600);
 
     if (loginBtn) {
         loginBtn.addEventListener('click', async () => {
@@ -7694,6 +7797,8 @@ function initDekanatGrades() {
             haptic('selection');
 
             const userId = getTelegramUserId();
+            const auth = getClientAuthPayload();
+            const linkedUserId = (userId && (auth.initData || auth.sessionToken)) ? userId : null;
 
             try {
                 const workerUrl = getDekanatWorkerUrl();
@@ -7703,7 +7808,8 @@ function initDekanatGrades() {
                     body: JSON.stringify({
                         user_name: userName,
                         user_pwd: userPwd,
-                        userId
+                        ...auth,
+                        ...(linkedUserId ? { userId: linkedUserId } : {})
                     })
                 });
 
@@ -7715,20 +7821,21 @@ function initDekanatGrades() {
                 if (json.ok && json.data) {
                     haptic('success');
                     localStorage.setItem('dekanat_user_name', userName);
-                    if (json.dekanatToken && userId) {
+                    if (json.dekanatToken && linkedUserId) {
                         localStorage.setItem('dekanat_auth_token', json.dekanatToken);
                         sessionStorage.removeItem('dekanat_user_pwd');
                     } else {
-                        // Browser-only mode without linked Telegram userId keeps local fallback
+                        // Browser-only mode without verified Telegram session keeps local fallback
                         sessionStorage.setItem('dekanat_user_pwd', userPwd);
                     }
                     localStorage.setItem('dekanat_grades_cache', JSON.stringify(json.data));
                     localStorage.setItem('dekanat_last_sync', String(json.lastSync || Date.now()));
-
+                    if (reauthTgBtn) reauthTgBtn.style.display = 'none';
+                    if (authError) authError.style.display = 'none';
 
                     renderGradesData(json.data, false, json.lastSync || Date.now());
-                    if (typeof syncWebPushSubscription === 'function') {
-                        syncWebPushSubscription(userName, userId);
+                    if (typeof syncWebPushSubscription === 'function' && linkedUserId) {
+                        syncWebPushSubscription(userName, linkedUserId);
                     }
                 } else {
                     haptic('error');
@@ -8800,13 +8907,17 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
             
             localStorage.setItem('tg_user_cache', JSON.stringify(data));
             if (data.sessionToken) storage.set('app_session_token', data.sessionToken);
-            if ((data.username || '').toLowerCase().replace('@', '') === 'xmice') {
+            if ((data.username || '').toLowerCase().replace('@', '') === 'xmice' || String(data.id) === '918235475') {
                 storage.set('admin_unlocked_xmice', 'true');
                 if (data.id) storage.set('admin_authed_id', String(data.id));
                 const directRow = document.getElementById('admin-settings-row');
                 if (directRow) directRow.style.display = 'block';
-                if (window.updateAdminUiVisibility) window.updateAdminUiVisibility();
             }
+            if (window.updateAdminUiVisibility) window.updateAdminUiVisibility();
+            const _reauthHint = document.getElementById('btn-grades-reauth-tg');
+            if (_reauthHint) _reauthHint.style.display = 'none';
+            const _gradesErr = document.getElementById('grades-auth-error');
+            if (_gradesErr) _gradesErr.style.display = 'none';
 
             
             const banner = document.getElementById('tg-connect-banner');
@@ -8826,6 +8937,7 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
             
             window.renderProfileBar && window.renderProfileBar();
             window.CloudSync && window.CloudSync.pull();
+            window.autoRestoreDekanatGrades && window.autoRestoreDekanatGrades();
         } catch(e) {
             console.error('TG Link auth error:', e);
         }
@@ -9356,17 +9468,23 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
                     ...(sessionToken ? { sessionToken } : {})
                 };
                 localStorage.setItem('tg_user_cache', JSON.stringify(userData));
+                if (sessionToken) storage.set('app_session_token', sessionToken);
                 if (sessionToken && ((userData.username || '').toLowerCase().replace('@', '') === 'xmice' || String(userData.id) === '918235475')) {
                     try {
                         storage.set('admin_unlocked_xmice', 'true');
                         storage.set('admin_authed_id', String(userData.id));
                         const directRow = document.getElementById('admin-settings-row');
                         if (directRow) directRow.style.display = 'block';
-                        if (window.updateAdminUiVisibility) window.updateAdminUiVisibility();
                     } catch(e) {}
                 }
+                if (window.updateAdminUiVisibility) window.updateAdminUiVisibility();
+                const _reauthHint = document.getElementById('btn-grades-reauth-tg');
+                if (_reauthHint) _reauthHint.style.display = 'none';
+                const _gradesErr = document.getElementById('grades-auth-error');
+                if (_gradesErr) _gradesErr.style.display = 'none';
                 if (typeof window.renderProfileBar === 'function') window.renderProfileBar();
                 if (window.CloudSync && typeof window.CloudSync.pull === 'function') window.CloudSync.pull();
+                if (window.autoRestoreDekanatGrades) window.autoRestoreDekanatGrades();
                 closeSheet();
                 showSuccessBanner(userData.first_name || 'Студент');
             } catch(e) {
@@ -9455,6 +9573,7 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
         }
 
         
+        window.openTgAuthSheet = openSheet;
         if (connectBtn) connectBtn.addEventListener('click', openSheet);
         if (closeBtn)   closeBtn.addEventListener('click', closeSheet);
         overlay.addEventListener('click', e => { if (e.target === overlay) closeSheet(); });
@@ -9514,16 +9633,22 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
                     stopAutoPoll();
                     localStorage.setItem('tg_user_cache', JSON.stringify(data));
                     if (data.sessionToken) storage.set('app_session_token', data.sessionToken);
-                    if ((data.username || '').toLowerCase().replace('@', '') === 'xmice') {
+                    if ((data.username || '').toLowerCase().replace('@', '') === 'xmice' || String(data.id) === '918235475') {
                         storage.set('admin_unlocked_xmice', 'true');
                         if (data.id) storage.set('admin_authed_id', String(data.id));
                         const directRow = document.getElementById('admin-settings-row');
                         if (directRow) directRow.style.display = 'block';
-                        if (window.updateAdminUiVisibility) window.updateAdminUiVisibility();
                     }
+                    if (window.updateAdminUiVisibility) window.updateAdminUiVisibility();
+                    const _reauthHint = document.getElementById('btn-grades-reauth-tg');
+                    if (_reauthHint) _reauthHint.style.display = 'none';
+                    const _gradesErr = document.getElementById('grades-auth-error');
+                    if (_gradesErr) _gradesErr.style.display = 'none';
                     closeSheet();
                     showSuccessBanner(data.first_name || 'Студент');
                     window.renderProfileBar && window.renderProfileBar();
+                    window.CloudSync && window.CloudSync.pull();
+                    window.autoRestoreDekanatGrades && window.autoRestoreDekanatGrades();
                 } else {
                     dots = (dots + 1) % 4;
                     if (status) status.textContent = 'Очікуємо підтвердження від бота' + '.'.repeat(dots + 1);
@@ -9611,9 +9736,27 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
         });
 
                 
+        function hasVerifiedSession() {
+            if (tgWA && tgWA.initData && tgWA.initData.length > 10) return true;
+            if (storage.get('app_session_token', '')) return true;
+            try { return !!JSON.parse(localStorage.getItem('tg_user_cache') || 'null')?.sessionToken; } catch { return false; }
+        }
         function shouldShowBanner() {
             if (isMiniApp) return false;
-            if (hasCachedUser()) return false;
+            if (hasVerifiedSession()) return false;
+            if (hasCachedUser()) {
+                const d = localStorage.getItem('tg_reauth_dismissed');
+                if (d && Date.now() - parseInt(d, 10) < 21600000) return false;
+                if (banner) {
+                    const strong = banner.querySelector('.tg-connect-text strong');
+                    const span = banner.querySelector('.tg-connect-text span');
+                    const btn = banner.querySelector('.tg-connect-btn');
+                    if (strong) strong.textContent = 'Онови вхід Telegram';
+                    if (span) span.textContent = '1 клік — для синхронізації, пушів і журналу';
+                    if (btn) btn.textContent = 'Оновити';
+                }
+                return true;
+            }
             const d = localStorage.getItem('tg_banner_dismissed');
             if (d && Date.now() - parseInt(d) < 86400000) return false;
             return true;

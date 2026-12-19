@@ -2442,6 +2442,7 @@ async function handleDekanatRoutes(request, env, ctx) {
       return json({
         ok: true,
         data: cached.data,
+        userName: user_name,
         dekanatToken,
         cached: true,
         lastSync: cached.ts
@@ -2501,6 +2502,7 @@ async function handleDekanatRoutes(request, env, ctx) {
       return json({
         ok: true,
         data: freshData,
+        userName: user_name,
         dekanatToken,
         cached: false,
         lastSync: Date.now()
@@ -2513,6 +2515,7 @@ async function handleDekanatRoutes(request, env, ctx) {
         return json({
           ok: true,
           data: cached.data,
+          userName: user_name,
           dekanatToken,
           cached: true,
           offline: true,

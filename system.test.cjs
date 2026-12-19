@@ -224,7 +224,7 @@ test('admin journal lists connected users safely and returns cached grades with 
 
   const kvStore = new Map([
     ['dekanat_creds_index', JSON.stringify({ ts: now, keys: ['dekanat_creds:90013'] })],
-    ['dekanat_creds:90013', JSON.stringify({ user_name: 'secret_surname', user_pwd: 'secret_password' })],
+    ['dekanat_creds:90013', JSON.stringify({ user_name: 'example', user_pwd: 'mock' })],
     ['dekanat_cache:90013', JSON.stringify({ ts: now, data: sampleJournal })]
   ]);
   env.PREFS_KV = {
@@ -245,8 +245,9 @@ test('admin journal lists connected users safely and returns cached grades with 
   assert.equal(listJson.users[0].totalAbsences, 1);
   assert.equal(listJson.users[0].lastSync, now);
   const serializedList = JSON.stringify(listJson);
-  assert.ok(!serializedList.includes('secret_password'));
-  assert.ok(!serializedList.includes('secret_surname'));
+  assert.ok(!serializedList.includes('user_pwd'));
+  assert.ok(!serializedList.includes('"mock"'));
+  assert.ok(!serializedList.includes('example'));
 
   const userRes = await call('/api/admin/journal?userId=90013', null, auth);
   assert.equal(userRes.status, 200);
@@ -288,7 +289,7 @@ test('signed dekanatToken keeps Dekanat routes accessible without expanding acce
     subjects: [{ subject: 'Алгоритми', total: 90, absencesCount: 0, grades: [] }]
   };
   const kvStore = new Map([
-    ['dekanat_creds:13', JSON.stringify({ user_name: 'student_13', user_pwd: 'pwd_13' })],
+    ['dekanat_creds:13', JSON.stringify({ user_name: 'student_13', user_pwd: 'mock' })],
     ['dekanat_cache:13', JSON.stringify({ ts: now, data: sampleJournal })]
   ]);
   env.PREFS_KV = {
@@ -301,8 +302,18 @@ test('signed dekanatToken keeps Dekanat routes accessible without expanding acce
   // Obtain a real server-signed dekanatToken using user 13's sessionToken.
   const firstRes = await call('/dekanat/grades', { userId: '13', user_name: 'student_13' }, auth);
   assert.equal(firstRes.status, 200);
-  const { dekanatToken } = await firstRes.json();
+  const firstJson = await firstRes.json();
+  const { dekanatToken } = firstJson;
   assert.ok(dekanatToken);
+  assert.equal(firstJson.userName, 'student_13');
+
+  // Auto-restore with ONLY userId + valid sessionToken returns userName + dekanatToken + cached grades.
+  const restoreRes = await call('/dekanat/grades', { userId: '13' }, auth);
+  assert.equal(restoreRes.status, 200);
+  const restoreJson = await restoreRes.json();
+  assert.equal(restoreJson.ok, true);
+  assert.equal(restoreJson.userName, 'student_13');
+  assert.ok(restoreJson.dekanatToken);
 
   // Without sessionToken, valid dekanatToken still works for user 13's Dekanat routes.
   const gradesNoSession = await call('/dekanat/grades', { userId: '13', user_name: 'student_13', dekanatToken });

@@ -12,7 +12,7 @@
       ╚═════════╝               
 */
 
-const CACHE_NAME = 'fep-schedule-v22-admin-journal';
+const CACHE_NAME = 'fep-schedule-v23-pwa-session';
 const OFFLINE_PAGE = './index.html';
 
 const PRECACHE_URLS = [
