@@ -2124,6 +2124,15 @@ async function verifyUserAccess(targetUid, body, request, env) {
   return false;
 }
 
+async function verifyDekanatAccess(targetUid, body, request, env) {
+  if (await verifyUserAccess(targetUid, body, request, env)) return true;
+  if (targetUid && body?.dekanatToken && /^\d+$/.test(String(targetUid))) {
+    const dk = await verifyDekanatToken(body.dekanatToken, targetUid, env);
+    if (dk) return true;
+  }
+  return false;
+}
+
 async function verifyAdminAccess(body, request, env) {
   const verified = await resolveVerifiedUser(body, request, env);
   if (env.ADMIN_USER_ID && verified?.id && String(verified.id) === String(env.ADMIN_USER_ID)) return true;
@@ -2377,7 +2386,7 @@ async function handleDekanatRoutes(request, env, ctx) {
     const sUid = userId ? String(userId) : null;
 
     if (!sUid && !user_pwd) return json({error:'NO_CREDENTIALS'},401);
-    if (sUid && !(await verifyUserAccess(sUid, body, request, env)))
+    if (sUid && !(await verifyDekanatAccess(sUid, body, request, env)))
       return json({ok:false,error:'AUTH_REQUIRED'},401);
 
     let cached = sUid ? memoryDekanatCache.get(sUid) : null;
@@ -2520,7 +2529,7 @@ async function handleDekanatRoutes(request, env, ctx) {
     try { body = await request.json(); } catch { body = {}; }
     const { userId } = body || {};
     if (userId) {
-      const okAuth = await verifyUserAccess(userId, body, request, env);
+      const okAuth = await verifyDekanatAccess(userId, body, request, env);
       if (!okAuth) return json({ ok: false, error: 'Unauthorized' }, 403);
       const sUid = String(userId);
       memoryDekanatCreds.delete(sUid);
@@ -2541,7 +2550,7 @@ async function handleDekanatRoutes(request, env, ctx) {
     try { body = await request.json(); } catch { body = {}; }
     const { userId, notifsEnabled } = body || {};
     if (userId) {
-      const okAuth = await verifyUserAccess(userId, body, request, env);
+      const okAuth = await verifyDekanatAccess(userId, body, request, env);
       if (!okAuth) return json({ ok: false, error: 'Unauthorized' }, 403);
       if (kv && !checkKvBlocked()) {
         await globalSafeKvPut(kv, `notifs_enabled:${userId}`, notifsEnabled ? "1" : "0");

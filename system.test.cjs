@@ -263,3 +263,63 @@ test('admin journal lists connected users safely and returns cached grades with 
   assert.equal(formatExactKyivTime(0), '');
   assert.match(formatExactKyivTime(Date.parse('2026-12-19T00:30:00Z')), /^19\.12 02:30$/);
 });
+
+test('signed dekanatToken keeps Dekanat routes accessible without expanding access', async () => {
+  const { db, env, call } = fixture();
+  const token = await login.link(db, { id: 13, username: 'student' });
+  const session = await (await call('/auth?token=' + token)).json();
+  const auth = { Authorization: 'Bearer ' + session.sessionToken };
+
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/Kyiv', year: 'numeric', month: 'numeric', day: 'numeric'
+  }).formatToParts(new Date());
+  const part = type => Number(parts.find(p => p.type === type).value);
+  const month = part('month');
+  const year = part('year') - (month < 9 ? 1 : 0);
+  const semester = month >= 9 || month === 1 || (month === 2 && part('day') < 8) ? 1 : 2;
+  const now = Date.now();
+  const sampleJournal = {
+    studentName: 'Студент',
+    group: 'ФЕП-21',
+    average: '90',
+    totalAbsences: 0,
+    absencesVersion: 2,
+    studyPlan: { year, semester, checkedAt: now, subjects: [{ subject: 'Алгоритми' }] },
+    subjects: [{ subject: 'Алгоритми', total: 90, absencesCount: 0, grades: [] }]
+  };
+  const kvStore = new Map([
+    ['dekanat_creds:13', JSON.stringify({ user_name: 'student_13', user_pwd: 'pwd_13' })],
+    ['dekanat_cache:13', JSON.stringify({ ts: now, data: sampleJournal })]
+  ]);
+  env.PREFS_KV = {
+    get: async k => kvStore.get(k) || null,
+    put: async (k, v) => kvStore.set(k, v),
+    delete: async k => kvStore.delete(k),
+    list: async () => ({ keys: [], list_complete: true })
+  };
+
+  // Obtain a real server-signed dekanatToken using user 13's sessionToken.
+  const firstRes = await call('/dekanat/grades', { userId: '13', user_name: 'student_13' }, auth);
+  assert.equal(firstRes.status, 200);
+  const { dekanatToken } = await firstRes.json();
+  assert.ok(dekanatToken);
+
+  // Without sessionToken, valid dekanatToken still works for user 13's Dekanat routes.
+  const gradesNoSession = await call('/dekanat/grades', { userId: '13', user_name: 'student_13', dekanatToken });
+  assert.equal(gradesNoSession.status, 200);
+  assert.equal((await gradesNoSession.json()).ok, true);
+
+  const settingsNoSession = await call('/dekanat/settings', { userId: '13', notifsEnabled: false, dekanatToken });
+  assert.equal(settingsNoSession.status, 200);
+
+  // Same token MUST NOT grant access to another user or non-Dekanat/admin routes.
+  assert.equal((await call('/dekanat/grades', { userId: '42', user_name: 'other', dekanatToken })).status, 401);
+  assert.equal((await call('/dekanat/settings', { userId: '42', notifsEnabled: true, dekanatToken })).status, 403);
+  assert.equal((await call('/dekanat/logout', { userId: '42', dekanatToken })).status, 403);
+  assert.equal((await call('/user-sync', { uid: '13', dekanatToken, data: {} })).status, 401);
+  assert.equal((await call('/api/admin/system', null, { Authorization: 'Bearer ' + dekanatToken })).status, 403);
+  assert.equal((await call('/api/admin/journal', null, { Authorization: 'Bearer ' + dekanatToken })).status, 403);
+
+  // Forged token is rejected.
+  assert.equal((await call('/dekanat/grades', { userId: '13', user_name: 'student_13', dekanatToken: 'dk1.13.fake.9999999999.bad' })).status, 401);
+});

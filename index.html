@@ -7629,7 +7629,15 @@ function initDekanatGrades() {
                 if (forceRefresh && (json.offline || json.data.partialFetch)) {
                     showGlobalToast('Не всі дані оновлено. Показано останні доступні оцінки.', '⚠️', 3500, 'warning');
                 } else if (forceRefresh) haptic('success');
-            } else if (json.error === 'AUTH_INVALID_CREDENTIALS' || json.error === 'NO_CREDENTIALS' || json.error === 'AUTH_REQUIRED') {
+            } else if (json.error === 'AUTH_REQUIRED') {
+                haptic('error');
+                localStorage.removeItem('dekanat_auth_token');
+                if (authError) {
+                    authError.textContent = '⚠️ Потрібно підтвердити вхід у Telegram-акаунт, після чого увійти в журнал.';
+                    authError.style.display = 'block';
+                }
+                showView('auth');
+            } else if (json.error === 'AUTH_INVALID_CREDENTIALS' || json.error === 'NO_CREDENTIALS') {
                 haptic('error');
                 localStorage.removeItem('dekanat_auth_token');
                 if (authError) {
@@ -7725,7 +7733,9 @@ function initDekanatGrades() {
                 } else {
                     haptic('error');
                     if (authError) {
-                        authError.textContent = json.error || 'Ви невірно вказали прізвище або пароль.';
+                        authError.textContent = json.error === 'AUTH_REQUIRED'
+                            ? '⚠️ Потрібно підтвердити вхід у Telegram-акаунт, після чого увійти в журнал.'
+                            : (json.error || 'Ви невірно вказали прізвище або пароль.');
                         authError.style.display = 'block';
                     }
                 }
@@ -8680,7 +8690,18 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
 
         
         if (tgUser && tgUser.id) {
-            localStorage.setItem('tg_user_cache', JSON.stringify(tgUser));
+            let savedSessionToken = '';
+            try {
+                const prevCached = JSON.parse(localStorage.getItem('tg_user_cache') || 'null');
+                if (prevCached && String(prevCached.id) === String(tgUser.id) && prevCached.sessionToken) {
+                    savedSessionToken = prevCached.sessionToken;
+                }
+            } catch {}
+            if (!savedSessionToken) {
+                savedSessionToken = storage.get('app_session_token', '');
+            }
+            const tgUserWithSession = savedSessionToken ? { ...tgUser, sessionToken: savedSessionToken } : tgUser;
+            localStorage.setItem('tg_user_cache', JSON.stringify(tgUserWithSession));
             if ((tgUser.username || '').toLowerCase().replace('@', '') === 'xmice') {
                 storage.set('admin_unlocked_xmice', 'true');
                 storage.set('admin_authed_id', String(tgUser.id));
@@ -8695,7 +8716,12 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
             const fbUser = await loadUserFromFirebase(tgUser.id);
             if (fbUser) {
                 window._currentFbUser = fbUser;
-                localStorage.setItem('tg_user_cache', JSON.stringify({...tgUser, ...fbUser}));
+                const latestToken = savedSessionToken || storage.get('app_session_token', '');
+                localStorage.setItem('tg_user_cache', JSON.stringify({
+                    ...tgUserWithSession,
+                    ...fbUser,
+                    ...(latestToken ? { sessionToken: latestToken } : {})
+                }));
                 if (fbUser.photo_url) {
                     const img = document.createElement('img');
                     img.src = fbUser.photo_url;
@@ -8712,7 +8738,12 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
             const fbUser = await loadUserFromFirebase(user.id);
             if (fbUser) {
                 window._currentFbUser = fbUser;
-                localStorage.setItem('tg_user_cache', JSON.stringify({...user, ...fbUser}));
+                const savedSessionToken = user.sessionToken || storage.get('app_session_token', '');
+                localStorage.setItem('tg_user_cache', JSON.stringify({
+                    ...user,
+                    ...fbUser,
+                    ...(savedSessionToken ? { sessionToken: savedSessionToken } : {})
+                }));
                 if (fbUser.photo_url) {
                     const img = document.createElement('img');
                     img.src = fbUser.photo_url;
@@ -8768,6 +8799,7 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
 
             
             localStorage.setItem('tg_user_cache', JSON.stringify(data));
+            if (data.sessionToken) storage.set('app_session_token', data.sessionToken);
             if ((data.username || '').toLowerCase().replace('@', '') === 'xmice') {
                 storage.set('admin_unlocked_xmice', 'true');
                 if (data.id) storage.set('admin_authed_id', String(data.id));
@@ -9481,6 +9513,7 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
                 if (data) {
                     stopAutoPoll();
                     localStorage.setItem('tg_user_cache', JSON.stringify(data));
+                    if (data.sessionToken) storage.set('app_session_token', data.sessionToken);
                     if ((data.username || '').toLowerCase().replace('@', '') === 'xmice') {
                         storage.set('admin_unlocked_xmice', 'true');
                         if (data.id) storage.set('admin_authed_id', String(data.id));
