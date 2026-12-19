@@ -1,3 +1,4 @@
+import * as reconnect from './reconnect.mjs';
 import { googleFetch } from './google.mjs';
 import { checkKvBlocked, globalSafeKvPut, globalSafeKvGet, handleKvError } from './kv.mjs';
 import { fetchAllFirestoreUsers, normGroup } from './firestore-users.mjs';
@@ -846,6 +847,7 @@ async function handleTelegramUpdate(request, env, ctx, { syncGradeNotifications,
     };
 
     const loadUserGrades = async (userId, prefs, force = false) => {
+      if (env.RECONNECT_GUARD==='enabled' && await reconnect.paused(env.SYSTEM_DB,userId)) return null;
       let creds = null;
       if (KV) {
         try {

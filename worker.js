@@ -1,3 +1,4 @@
+import * as reconnect from './reconnect.mjs';
 import * as availability from './availability.mjs';
 import { googleFetch, checkFirestore } from './google.mjs';
 import { handleContent } from './content.mjs';
@@ -351,22 +352,27 @@ async function handleDekanatRoutes(request, env, ctx) {
     }
 
     try {
+      if (userId && env.RECONNECT_GUARD==='enabled' && (!kv || checkKvBlocked()))
+        return json({ok:false,error:'Не вдалося зберегти підключення. Спробуйте пізніше.'},503);
       const parsedData = await fetchDekanatGrades(user_name, user_pwd);
       const dekanatToken = await signDekanatToken(userId || 'local', user_name, env);
+
+      if (kv && userId && (env.RECONNECT_GUARD==='enabled' || !checkKvBlocked())) {
+        const encryptedCreds = await encryptDekanatCreds({ user_name, user_pwd }, env);
+        // Do not resume polling if the new credentials failed to persist.
+        if (env.RECONNECT_GUARD==='enabled') await kv.put(`dekanat_creds:${userId}`,encryptedCreds);
+        else await globalSafeKvPut(kv, `dekanat_creds:${userId}`, encryptedCreds);
+        await updateDekanatCredsIndex(kv, userId, 'add');
+        await globalSafeKvPut(kv, `dekanat_cache:${userId}`, JSON.stringify({ ts: Date.now(), data: parsedData }));
+        const initialKeys = collectAllGradeKeys(parsedData.subjects);
+        await saveUserKnownGradeKeys(kv, userId, initialKeys);
+        if (env.RECONNECT_GUARD==='enabled') await reconnect.reset(env.SYSTEM_DB,userId);
+      }
 
       if (userId) {
         const sUid = String(userId);
         memoryDekanatCreds.set(sUid, { user_name, user_pwd });
         memoryDekanatCache.set(sUid, { ts: Date.now(), data: parsedData });
-      }
-
-      if (kv && userId && !checkKvBlocked()) {
-        const encryptedCreds = await encryptDekanatCreds({ user_name, user_pwd }, env);
-        await globalSafeKvPut(kv, `dekanat_creds:${userId}`, encryptedCreds);
-        await updateDekanatCredsIndex(kv, userId, 'add');
-        await globalSafeKvPut(kv, `dekanat_cache:${userId}`, JSON.stringify({ ts: Date.now(), data: parsedData }));
-        const initialKeys = collectAllGradeKeys(parsedData.subjects);
-        await saveUserKnownGradeKeys(kv, userId, initialKeys);
       }
 
       return json({
@@ -393,6 +399,9 @@ async function handleDekanatRoutes(request, env, ctx) {
     if (!sUid && !user_pwd) return json({error:'NO_CREDENTIALS'},401);
     if (sUid && !(await verifyDekanatAccess(sUid, body, request, env)))
       return json({ok:false,error:'AUTH_REQUIRED'},401);
+
+    if (sUid && env.RECONNECT_GUARD==='enabled' && await reconnect.paused(env.SYSTEM_DB,sUid))
+      return json({ok:false,error:'AUTH_INVALID_CREDENTIALS'},401);
 
     let cached = sUid ? memoryDekanatCache.get(sUid) : null;
     if ((!cached || forceRefresh || kv?.isStudentKey) && kv && userId && (kv.isStudentKey || !checkKvBlocked())) {
@@ -550,6 +559,7 @@ async function handleDekanatRoutes(request, env, ctx) {
         await globalSafeKvDelete(kv, `dekanat_creds:${userId}`);
         await globalSafeKvDelete(kv, `dekanat_cache:${userId}`);
         await updateDekanatCredsIndex(kv, userId, 'remove');
+        if (env.RECONNECT_GUARD==='enabled') await reconnect.reset(env.SYSTEM_DB,userId);
       }
     }
     return json({ ok: true });
@@ -847,6 +857,8 @@ async function handleRequest(request, env, ctx) {
         });
       }
 
+      if (env.RECONNECT_GUARD==='enabled' && await reconnect.paused(env.SYSTEM_DB,targetUid))
+        return json({ok:false,error:'AUTH_INVALID_CREDENTIALS'},401);
       let creds = memoryDekanatCreds.get(targetUid) || null;
       if (!creds && kv && !checkKvBlocked()) {
         try {
@@ -1519,6 +1531,8 @@ async function scheduledChecks(event,env,ctx) {
     if (env.GOOGLE_SERVICE_ACCOUNT && env.SYSTEM_DB) {
       await checkFirestore(env,now).catch(()=>console.warn('[system] Firestore check unavailable'));
     }
+    if (env.RECONNECT_GUARD==='enabled')
+      ctx.waitUntil(reconnect.deliver(env,now).catch(()=>console.warn('[grades] reconnect notice unavailable')));
     const dispatch=slot=>dispatchGradeChecks(env,event.scheduledTime||now,slot);
     if (env.PORTAL_MONITOR==='enabled') return availability.tick(env,now,dispatch);
     return dispatch();
@@ -1535,7 +1549,7 @@ async function consumeChecks(batch,env,ctx) {
       }
       const keys = message.body.keys;
       const result = await runDekanatAutoCheck(env, ctx, {
-        keys, skipMs: 0, reverse: message.attempts > 1
+        keys, round:message.body.scheduledAt, skipMs: 0, reverse: message.attempts > 1
       });
       const users = result.users || [];
       const upstreamErrors = users.filter(u => u.partialFetch || (u.error && u.error !== 'AUTH_INVALID_CREDENTIALS'));
@@ -1590,11 +1604,13 @@ async function dispatchGradeChecks(env, scheduledTime, recoverySlot) {
   if (slot === null) return;
   if (checkKvBlocked()) throw new Error('KV blocked');
   const keys = await getDekanatCredsKeyList(env.PREFS_KV);
-  const selected = keys.filter((_, index) => index % 20 === slot);
+  // Filter after bucketing, so a pause cannot move another student's time slot.
+  const bucket = keys.filter((_, index) => index % 20 === slot);
+  const selected = env.RECONNECT_GUARD==='enabled' ? await reconnect.eligible(env.SYSTEM_DB,bucket) : bucket;
   const jobs = [];
   for (let i = 0; i < selected.length; i += 2) {
     jobs.push({
-      body: { keys: selected.slice(i, i + 2) },
+      body: { keys: selected.slice(i, i + 2), scheduledAt: scheduledTime },
       delaySeconds: Math.floor(60 * i / (2 * Math.ceil(selected.length / 2)))
     });
   }
@@ -1698,6 +1714,10 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
       try {
         const sUid = String(userId);
         const nowTs = Date.now();
+        if (env.RECONNECT_GUARD==='enabled' && await reconnect.paused(env.SYSTEM_DB,sUid)) {
+          userResults.push({userId,skipped:'reconnect_required'});
+          continue;
+        }
         const memLastChecked = memoryDekanatLastChecked.get(sUid) || 0;
         if (!options.force && memLastChecked && (nowTs - memLastChecked) < SKIP_IF_NEWER_MS) {
           userResults.push({ userId, skipped: 'recently_checked_ram', ts: memLastChecked });
@@ -1742,11 +1762,15 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
           const category = ({TimeoutError:'TIMEOUT',AbortError:'TIMEOUT',TypeError:'TYPE',
             ReferenceError:'REFERENCE',SyntaxError:'PARSE'})[fetchErr.name] || 'OTHER';
           const error = known!=='OTHER' ? known : (diagnostic.stage || 'INIT')+'_'+category;
+          if (env.RECONNECT_GUARD==='enabled' && fetchErr.message==='AUTH_INVALID_CREDENTIALS')
+            await reconnect.record(env.SYSTEM_DB,sUid,options.round,true);
           userResults.push({ userId, user_name, error });
           if (env.PORTAL_MONITOR==='enabled' && error==='DEKANAT_MAINTENANCE') break;
           continue;
         }
 
+        if (env.RECONNECT_GUARD==='enabled' && !freshData.partialFetch)
+          await reconnect.record(env.SYSTEM_DB,sUid,options.round,false);
         checkedCount++;
         const sync = await syncGradeNotifications(env, userId, cached, freshData, subreqCounter);
         newGradesTotal += sync.added;

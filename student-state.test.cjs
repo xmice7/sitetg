@@ -16,6 +16,7 @@ function fixture(){
     const stmt=sql.prepare(text);
     return {bind(...args){return {
       async run(){return {meta:stmt.run(...args)}},
+      async all(){return {results:stmt.all(...args)}},
       async first(){return stmt.get(...args)??null}
     }},async first(){return stmt.get()??null}};
   }};
@@ -198,4 +199,128 @@ test('HTTP 200 maintenance page stops before credentials are sent and preserves 
   assert.deepEqual(actions,[120]);
   assert.equal(f.sql.prepare('SELECT reason FROM grade_failures').get().reason,'DEKANAT_MAINTENANCE');
   assert.equal(await f.store().get(cache),original);
+});
+
+const reconnect=require('./reconnect.mjs');
+
+test('three distinct scheduled rejections pause only the owner and only one Telegram message is claimed',async t=>{
+  const f=fixture();
+  f.activate();
+  f.env.RECONNECT_GUARD='enabled';
+  const original=global.fetch;
+  t.after(()=>{global.fetch=original});
+  const decoder=new TextDecoder('windows-1251');
+  const chars=Array.from({length:256},(_,i)=>decoder.decode(Uint8Array.of(i)));
+  const rejected=Uint8Array.from([...'Ви невірно вказали Прізвище або № залікової книжки'],c=>chars.indexOf(c));
+  const key='dekanat_creds:27';
+  f.original.set(key,await require('./auth.mjs').encryptDekanatCreds({user_name:'test',user_pwd:'fixture'},f.env));
+  const sent=[];
+  let posts=0,unavailable=false;
+  global.fetch=async (url,options)=>{
+    if(url.startsWith('https://api.telegram.org/')){
+      sent.push(JSON.parse(options.body));
+      return Response.json({ok:true});
+    }
+    if(unavailable) return new Response('',{status:503});
+    if(options.method==='POST')posts++;
+    return new Response(options.method==='POST'?rejected:'demo');
+  };
+  const consume=(scheduledAt,attempts=1)=>worker.queue({messages:[{
+    body:{keys:[key],scheduledAt},attempts,ack(){},retry(){}
+  }]},f.env,{});
+  await consume(100);
+  await consume(100,2);
+  await consume(undefined); // early retry from a manual journal refresh
+  unavailable=true;
+  await consume(200);
+  unavailable=false;
+  await consume(300);
+  assert.equal(await reconnect.paused(f.db,'27'),false);
+  await reconnect.deliver(f.env,Date.now());
+  assert.equal(sent.length,0);
+  await consume(400);
+  assert.equal(await reconnect.paused(f.db,'27'),true);
+  const before=posts;
+  await consume(500);
+  assert.equal(posts,before);
+  assert.deepEqual(await reconnect.eligible(f.db,[key,'dekanat_creds:28']),['dekanat_creds:28']);
+  await Promise.all([reconnect.deliver(f.env,Date.now()),reconnect.deliver(f.env,Date.now())]);
+  await reconnect.deliver(f.env,Date.now()+86400000);
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].chat_id,'27');
+  assert.match(sent[0].text,/Мої бали/);
+  assert.ok(!sent[0].text.includes('fixture'));
+});
+
+test('success clears the streak, re-login cancels stale reminders and rejects out-of-order failures',async()=>{
+  const f=fixture();
+  for(const r of [1,2]) await reconnect.record(f.db,'55',r,true);
+  await reconnect.record(f.db,'55',3,false);
+  await reconnect.record(f.db,'55',4,true);
+  assert.equal(f.sql.prepare('SELECT failures FROM dekanat_auth_state').get().failures,1);
+  for(const r of [5,6])await reconnect.record(f.db,'55',r,true);
+  await reconnect.record(f.db,'55',7,false);
+  assert.equal(await reconnect.paused(f.db,'55'),true);
+  await reconnect.reset(f.db,'55',100);
+  await reconnect.record(f.db,'55',99,true);
+  assert.equal(await reconnect.paused(f.db,'55'),false);
+  const row=f.sql.prepare('SELECT failures,notice FROM dekanat_auth_state').get();
+  assert.equal(row.failures,0);
+  assert.equal(row.notice,'none');
+});
+
+test('only an explicit rate rejection is retried; ambiguous timeout and blocked bot do not repeat',async t=>{
+  const f=fixture();
+  const original=global.fetch;
+  t.after(()=>{global.fetch=original});
+  let calls=0;
+  global.fetch=async()=>{
+    calls++;
+    if(calls===1) return Response.json({ok:false,error_code:429,parameters:{retry_after:90}});
+    if(calls===2) throw Error('timeout');
+    return Response.json({ok:false,error_code:403});
+  };
+  for(const round of [1,2,3])await reconnect.record(f.db,'31',round,true);
+  const now=Date.now();
+  await reconnect.deliver(f.env,now);
+  await reconnect.deliver(f.env,now+59000);
+  assert.equal(calls,1);
+  await reconnect.deliver(f.env,now+100000);
+  for(const round of [1,2,3])await reconnect.record(f.db,'32',round,true);
+  await reconnect.deliver(f.env,now+200000);
+  await reconnect.deliver(f.env,now+86400000);
+  assert.equal(calls,3);
+  assert.ok(await reconnect.paused(f.db,'31'));
+  assert.ok(await reconnect.paused(f.db,'32'));
+});
+
+test('only a verified and persisted login reactivates checks; manual refresh cannot bypass the pause',async()=>{
+  const vm=require('node:vm');
+  const f=fixture();
+  f.activate();
+  f.env.RECONNECT_GUARD='enabled';
+  const ctx={...require('./grades-parser.mjs'),system:require('./system.mjs'),console,TextDecoder,TextEncoder,
+    URL,Response,Request,crypto,reconnect,atob,btoa};
+  vm.runInNewContext(require('./worker-fixture.cjs').replace('export default {','globalThis.worker={'),ctx);
+  for (const r of [1,2,3]) await reconnect.record(f.db,'58',r,true);
+  const token=await signSessionToken('58','test',f.env);
+  const post=(endpoint,id='58')=>ctx.worker.fetch(new Request('https://example.invalid/dekanat/'+endpoint,{
+    method:'POST',headers:{Authorization:'Bearer '+token},
+    body:JSON.stringify({userId:id,user_name:'name',user_pwd:'test',forceRefresh:true})
+  }),f.env,{});
+  let logins=0;
+  ctx.fetchDekanatGrades=async()=>{logins++;throw Error('AUTH_INVALID_CREDENTIALS')};
+  assert.equal((await post('grades')).status,401);
+  assert.equal((await post('login-check','59')).status,401);
+  assert.equal(logins,0);
+  assert.equal((await post('login-check')).status,401);
+  assert.equal(await reconnect.paused(f.db,'58'),true);
+  ctx.fetchDekanatGrades=async()=>({subjects:[]});
+  const put=f.kv.put;
+  f.kv.put=async()=>{throw Error('unavailable')};
+  assert.equal((await post('login-check')).status,502);
+  assert.equal(await reconnect.paused(f.db,'58'),true);
+  f.kv.put=put;
+  assert.equal((await post('login-check')).status,200);
+  assert.equal(await reconnect.paused(f.db,'58'),false);
 });

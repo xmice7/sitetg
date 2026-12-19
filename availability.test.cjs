@@ -102,3 +102,27 @@ test('dashboard counts only currently connected users and exposes no identifiers
   assert.equal(result.recent,1);
   assert.ok(!JSON.stringify(result).includes('12345'));
 });
+
+test('paused students are removed after scheduling without shifting peers or creating empty jobs',async t=>{
+  const {env}=fixture(t);
+  env.RECONNECT_GUARD='enabled';
+  const reconnect=require('./reconnect.mjs');
+  const roster=Array.from({length:78},(_,i)=>'dekanat_creds:'+(100+i));
+  env.PREFS_KV={get:async()=>JSON.stringify({keys:roster,ts:Date.now()}),list:async()=>({keys:roster.map(name=>({name}))}),put:async()=>{}};
+  const jobs=[];
+  env.GRADE_CHECKS={sendBatch:async batch=>jobs.push(...batch)};
+  for(const round of [1,2,3]) await reconnect.record(env.SYSTEM_DB,'100',round,true);
+  // Force a new isolate's index through a different fixture clock.
+  const prev=Date.now;
+  t.after(()=>{Date.now=prev});
+  const at=Date.parse('2026-12-20T08:00:00+02:00');
+  Date.now=()=>at;
+  await worker.scheduled({scheduledTime:at},env,{waitUntil(){}});
+  assert.deepEqual(jobs.flatMap(j=>j.body.keys),[roster[20],roster[40],roster[60]]);
+  assert.ok(jobs.every(j=>j.body.scheduledAt===at));
+  await reconnect.reset(env.SYSTEM_DB,'100',at+1);
+  jobs.length=0;
+  Date.now=()=>at+1200000;
+  await worker.scheduled({scheduledTime:Date.now()},env,{waitUntil(){}});
+  assert.deepEqual(jobs.flatMap(j=>j.body.keys),[roster[0],roster[20],roster[40],roster[60]]);
+});
