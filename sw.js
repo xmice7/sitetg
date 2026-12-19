@@ -12,7 +12,7 @@
       ╚═════════╝               
 */
 
-const CACHE_NAME = 'fep-schedule-v27-password-help';
+const CACHE_NAME = 'fep-schedule-v28-admin-monitor';
 const OFFLINE_PAGE = './index.html';
 
 const PRECACHE_URLS = [

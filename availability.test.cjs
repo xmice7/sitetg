@@ -126,3 +126,46 @@ test('paused students are removed after scheduling without shifting peers or cre
   await worker.scheduled({scheduledTime:Date.now()},env,{waitUntil(){}});
   assert.deepEqual(jobs.flatMap(j=>j.body.keys),[roster[0],roster[20],roster[40],roster[60]]);
 });
+
+test('dashboard groups linked accounts, excludes unrelated data and weights complete checks',async t=>{
+  const {sql,db,env}=fixture(t);
+  sql.exec(`INSERT INTO dekanat_auth_state(uid,last_round,paused_at) VALUES('12345',1,1);
+    INSERT INTO student_state(state_key,modified_ms) VALUES('user_sync:999',0),('dekanat_cache:777',0);`);
+  const keys=['12345','45678'].map(id=>'dekanat_creds:'+id);
+  assert.equal((await portal.dashboard(db,keys,start)).averageMs,null);
+  await portal.trackChecks(env,[{userId:'45678',elapsedMs:100},{userId:'777',elapsedMs:200},
+    {userId:'45678',error:'network',elapsedMs:42},{userId:'45678',partialFetch:true,elapsedMs:42},
+    {userId:'45678',skipped:true,elapsedMs:42}],start);
+  await portal.trackChecks(env,[{userId:'45678',elapsedMs:600}],start+100);
+  const d=await portal.dashboard(db,keys,start+200);
+  assert.deepEqual([d.active,d.paused,d.disconnected,d.samples,d.averageMs],[1,1,1,3,300]);
+  assert.ok(!JSON.stringify(d).includes('12345'));
+  assert.equal((await portal.dashboard(db,keys,start+86400000)).samples,0);
+  assert.equal((await portal.dashboard(db,[...keys,'dekanat_creds:777'],start)).disconnected,0);
+});
+
+test('migration covers ongoing outage, ignores repeated probes and persists recovery after notification',async t=>{
+  const {sql,db}=fixture(t);
+  sql.exec('DROP TRIGGER portal_outage; DROP TRIGGER portal_restored; DROP TABLE portal_incidents; DROP TABLE grade_duration;');
+  await portal.observe(db,'maintenance',start);
+  sql.exec(fs.readFileSync('monitoring.sql','utf8').repeat(2));
+  await portal.observe(db,'maintenance',start+60000);
+  assert.equal((await portal.dashboard(db,[],start+60000)).incidents[0].ended,null);
+  await portal.observe(db,'ok',start+300000);
+  sql.exec('DELETE FROM portal_alert');
+  const d=await portal.dashboard(db,[],start+300000);
+  assert.deepEqual(d.incidents.map(r=>({...r})),[{started:start,ended:start+300000,reason:'maintenance'}]);
+  await portal.observe(db,'maintenance',start+600000);
+  assert.equal((await portal.dashboard(db,[],start+600000)).incidents.length,2);
+});
+
+test('rolling activity includes current hour and forecast waits after UTC midnight',async t=>{
+  const {sql,db}=fixture(t);
+  const h=start/3600000;
+  sql.exec(`INSERT INTO usage_hour(hour,checks) VALUES(${h-24},1),(${h-23},2),(${h},3)`);
+  assert.deepEqual((await portal.dashboard(db,[],start)).activity.map(r=>r.checks),[2,3]);
+  const {forecast}=await import('./admin-system.js');
+  assert.equal(forecast(10,Date.parse('2026-12-19T00:14:59Z')),null);
+  assert.equal(forecast(500,Date.parse('2026-12-19T12:00:00Z')),1000);
+  assert.equal(forecast(0,start),0);
+});

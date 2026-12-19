@@ -2,6 +2,8 @@
 export async function loadSystem(root, requestStats) {
     const refresh = root.querySelector('button');
     const status = root.querySelector('[role=status]');
+    const panel=root.querySelector('[data-monitor]');
+    panel?.replaceChildren();
     const details = root.querySelector('dl');
     refresh.onclick = () => loadSystem(root, requestStats);
     refresh.disabled = true;
@@ -47,10 +49,19 @@ export async function loadSystem(root, requestStats) {
                 ['Сповіщення адміну',p.pendingAlerts?'Очікують · '+p.pendingAlerts:'Черга порожня']);
             if (p.remaining) rows.splice(2,0,['Відновлення · групи', (20-p.remaining)+' / 20']);
             for (const item of p.errors) rows.push([reason(item.reason),item.n]);
-            const quota = (label,value,limit)=>rows.push([label,fmt(value)+' · '+(100*value/limit).toFixed(1)+'%',value/limit]);
+            if (panel) renderMonitor(panel,p,d.now,reason);
+            rows.push(['Ліміти Free','Зараз → прогноз на 00:00 UTC']);
+            const quota = (label,value,limit)=>{
+                const estimate=forecast(value,d.now);
+                const ratio=(estimate??value)/limit;
+                const percent=n=>(100*n/limit).toFixed(1)+'%';
+                rows.push([label,fmt(value)+' ('+percent(value)+') → '+(estimate==null?'після 00:15':
+                    fmt(estimate)+' ('+percent(estimate)+')'+(ratio>=1?' ⚠️':'')),ratio]);
+            };
             quota('Workers · запуски',d.http+d.cron+d.consumed,100000);
             quota('KV · читання',d.reads,100000);
             quota('KV · записи',d.writes,1000);
+            quota('KV · списки',d.lists,1000);
             quota('Queues · операції',2*d.queued+d.consumed,10000);
         }
         details.replaceChildren();
@@ -75,6 +86,76 @@ export async function loadSystem(root, requestStats) {
             d.streak ? 'Є помилки перевірки' : 'Розклад працює';
     } catch (e) {
         details.replaceChildren();
+        panel?.replaceChildren();
         status.textContent = e.message;
     } finally { refresh.disabled = false; }
+}
+
+export function forecast(value,now) {
+    const elapsed=now%86400000;
+    return elapsed<900000 ? null : Math.round(value*86400000/elapsed);
+}
+
+function renderMonitor(panel,p,now,reason) {
+    const node=(tag,text,cls)=>{
+        const el=document.createElement(tag);
+        if (cls) el.className=cls;
+        if (text!=null) el.textContent=text;
+        return el;
+    };
+    const stamp=ms=>new Date(ms).toLocaleString('uk-UA',{
+        day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',timeZone:'Europe/Kyiv'
+    });
+    const cards=node('div',null,'monitor-cards');
+    for (const [label,count] of [['Активні',p.active],['На паузі',p.paused],['Відключені',p.disconnected]]) {
+        const card=node('div');
+        card.append(node('strong',count??'—'),node('span',label));
+        cards.append(card);
+    }
+    const note=text=>node('div',text,'monitor-note');
+    const avg=p.averageMs==null?'Очікуємо перевірок':(p.averageMs/1000).toLocaleString('uk-UA',{minimumFractionDigits:2,maximumFractionDigits:2})+' с';
+    panel.append(cards,note('На паузі — до повторного входу. Відключені — раніше підключені за даними D1.'),
+        node('strong','У середньому · '+avg),note('Успішні фонові перевірки від 00:00 UTC · '+(p.samples??0)),
+        node('strong','Перевірки за 24 години'));
+    const graph=node('div',null,'monitor-bars');
+    const caption=note('');
+    caption.setAttribute('aria-live','polite');
+    const hours=new Map((p.activity||[]).map(row=>[row.hour,row]));
+    const max=Math.max(1,...Array.from(hours.values(),r=>r.checks+r.failures));
+    const current=Math.floor(now/3600000);
+    for (let h=current-23;h<=current;h++) {
+        const r=hours.get(h);
+        const label=stamp(h*3600000)+(h===current?' · зараз':'')+' · '+(r?
+            'успішні '+r.checks+', помилки '+r.failures+', сповіщення '+r.sent:'немає даних');
+        const bar=node('button');
+        bar.type='button';
+        bar.title=label;
+        bar.setAttribute('aria-label',label);
+        if (r) {
+            for (const n of [r.failures,r.checks]) {
+                const fill=node('i');
+                fill.style.height=n?'max(3px,'+(100*n/max)+'%)':'0';
+                bar.append(fill);
+            }
+        }
+        bar.onclick=()=>{
+            graph.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed','false');
+            bar.setAttribute('aria-pressed','true');
+            caption.textContent=label;
+        };
+        bar.setAttribute('aria-pressed','false');
+        graph.append(bar);
+        if (h===current) bar.onclick();
+    }
+    panel.append(graph,caption,note('Обери годину за Києвом. Червоним позначено помилки.'));
+    const history=node('details');
+    history.append(node('summary','Техроботи й збої Деканату'));
+    if (!p.incidents?.length) history.append(note('Поки немає записів'));
+    else history.append(note('Останні 10 подій від моменту виявлення · Київ'));
+    for (const row of p.incidents||[]) {
+        const mins=Math.floor(((row.ended??now)-row.started)/60000);
+        history.append(node('strong',reason(row.reason)+' · '+(mins<1?'<1':mins)+' хв'),
+            note(stamp(row.started)+' → '+(row.ended?stamp(row.ended):'триває')));
+    }
+    panel.append(history);
 }

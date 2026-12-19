@@ -3280,3 +3280,16 @@ input[type=range].hue-slider::-moz-range-thumb {
 .grades-recovery summary, .grades-recovery a { color: var(--primary); }
 .grades-recovery p { margin: 6px 0 10px; }
 .grades-recovery a { text-decoration: underline; text-underline-offset: 2px; }
+#system-stats [data-monitor] {font-size:13px}
+#system-stats .monitor-cards {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin:14px 0 6px;text-align:center;font-size:11px;overflow-wrap:anywhere}
+#system-stats .monitor-cards div {border:1px solid var(--border);border-radius:12px;padding:9px 1px}
+#system-stats .monitor-cards strong {display:block;color:var(--primary);font-size:21px}
+#system-stats .monitor-cards div:nth-child(2) strong {color:#cf8615}
+#system-stats .monitor-cards div:last-child strong {color:var(--text-muted)}
+#system-stats .monitor-note {font-size:12px;color:var(--text-muted);margin:4px 0 12px;line-height:1.45}
+#system-stats .monitor-bars {display:grid;grid-template-columns:repeat(24,minmax(0,1fr));gap:2px;margin:10px 0}
+#system-stats .monitor-bars button {display:flex;flex-direction:column;justify-content:end;background:var(--border);border:0;border-radius:4px;padding:0;min-width:0;height:64px;cursor:pointer;overflow:hidden}
+#system-stats .monitor-bars i {width:100%;background:var(--primary)}
+#system-stats .monitor-bars i:first-child {background:#e35656;flex-shrink:0}
+#system-stats .monitor-bars [aria-pressed=true] {outline:1px solid var(--primary);outline-offset:1px}
+#system-stats summary {color:var(--primary);cursor:pointer;padding:8px 0;font-weight:600}

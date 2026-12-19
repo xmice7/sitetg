@@ -94,22 +94,49 @@ export async function trackChecks(env,users,now) {
     await observe(db,'maintenance',now);
     await notify(env,now);
   }
+  let samples=0, totalMs=0;
   for (const u of users) {
     if (u.error || u.skipped || u.partialFetch || !u.userId) continue;
     await db.prepare(`INSERT INTO grade_success(cache_key,checked) VALUES(?,?)
       ON CONFLICT(cache_key) DO UPDATE SET checked=max(checked,excluded.checked)`)
       .bind('dekanat_cache:'+u.userId,now).run();
+    if (Number.isFinite(u.elapsedMs) && u.elapsedMs>=0) {
+      samples++;
+      totalMs+=u.elapsedMs;
+    }
+  }
+  if (samples) {
+    try {
+      await db.prepare(`INSERT INTO grade_duration(hour,samples,total_ms) VALUES(?,?,?)
+        ON CONFLICT(hour) DO UPDATE SET samples=samples+excluded.samples,total_ms=total_ms+excluded.total_ms`)
+        .bind(Math.floor(now/3600000),samples,totalMs).run();
+    } catch { console.warn('[monitor] duration unavailable'); }
   }
 }
 
 export async function dashboard(db,keys,now) {
   const state=await readState(db);
-  const roster=keys.map(k=>k.replace(/^dekanat_creds:/,'dekanat_cache:'));
-  const coverage=await db.prepare(`SELECT count(*) AS total, count(g.checked) AS recent
-    FROM json_each(?) r LEFT JOIN grade_success g ON g.cache_key=r.value AND g.checked>=?`)
+  const roster=keys.map(k=>k.replace(/^dekanat_creds:/,''));
+  const coverage=await db.prepare(`WITH roster AS (SELECT DISTINCT value AS uid FROM json_each(?)),
+    known(uid) AS (
+      SELECT substr(cache_key,length('dekanat_cache:')+1) FROM grade_success
+      UNION SELECT substr(state_key,length('dekanat_cache:')+1) FROM student_state WHERE state_key GLOB 'dekanat_cache:*'
+    )
+    SELECT count(*) AS total, count(a.uid) AS paused, count(g.checked) AS recent,
+      (SELECT count(*) FROM known WHERE uid NOT IN (SELECT uid FROM roster)) AS disconnected
+    FROM roster r LEFT JOIN dekanat_auth_state a ON a.uid=r.uid AND a.paused_at>0
+    LEFT JOIN grade_success g ON g.cache_key='dekanat_cache:'||r.uid AND g.checked>=?`)
     .bind(JSON.stringify(roster),now-24*3600000).first();
+  const hour=Math.floor(now/3600000);
+  const duration=await db.prepare(`SELECT coalesce(sum(samples),0) AS samples,
+    round(sum(total_ms)*1.0/sum(samples)) AS averageMs FROM grade_duration WHERE hour BETWEEN ? AND ?`)
+    .bind(hour-hour%24,hour).first();
+  const incidents=await db.prepare('SELECT started,ended,reason FROM portal_incidents ORDER BY started DESC LIMIT 10').all();
+  const activity=await db.prepare('SELECT hour,checks,failures,sent FROM usage_hour WHERE hour BETWEEN ? AND ? ORDER BY hour')
+    .bind(hour-23,hour).all();
   const alerts=await db.prepare('SELECT count(*) AS n FROM portal_alert').first();
   const errors=await db.prepare(`SELECT reason,sum(hits) AS n FROM grade_failures
     WHERE hour>=? GROUP BY reason ORDER BY n DESC LIMIT 4`).bind(Math.floor(now/86400000)*24).all();
-  return {...state,...coverage,pendingAlerts:alerts.n,errors:errors.results};
+  return {...state,...coverage,active:coverage.total-coverage.paused,...duration,
+    incidents:incidents.results,activity:activity.results,pendingAlerts:alerts.n,errors:errors.results};
 }

@@ -1749,6 +1749,7 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
           continue;
         }
 
+        const startedAt=Date.now();
         let freshData;
         const diagnostic = {};
         try {
@@ -1769,6 +1770,7 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
           continue;
         }
 
+        const elapsedMs=Math.max(0,Date.now()-startedAt);
         if (env.RECONNECT_GUARD==='enabled' && !freshData.partialFetch)
           await reconnect.record(env.SYSTEM_DB,sUid,options.round,false);
         checkedCount++;
@@ -1777,6 +1779,7 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
         userResults.push({
           userId,
           user_name,
+          elapsedMs,
           hasNewGrades: sync.added > 0,
           deliveredAny: sync.deliveredAny,
           pendingCount: sync.pendingCount,
