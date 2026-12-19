@@ -72,19 +72,30 @@ export async function maintenance(env, now) {
   if (!env.WEBHOOK_SECRET || !env.BOT_TOKEN) return;
   const version = env.HOOK_VERSION;
   if (!version || (await db.prepare('SELECT webhook FROM health WHERE id=1').first()).webhook === version) return;
+  // Store only a diagnostic step, never the URL, credentials or Telegram payload.
+  let stage = 'init';
   const api = async (method, params) => {
+    stage = method;
     const res = await fetch('https://api.telegram.org/bot'+env.BOT_TOKEN+'/'+method,{
-      method:'POST', redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify(params)
+      method:'POST', redirect:'manual',headers:{'Content-Type':'application/json'},body:JSON.stringify(params)
     });
+    stage = method + '-' + res.status;
     const reply = await res.json();
     if (!reply.ok) throw Error('Webhook configuration failed');
     return reply.result;
   };
-  const info = await api('getWebhookInfo',{});
-  const url = new URL(info.url);
-  if (url.origin !== new URL(env.WORKER_URL).origin || url.protocol !== 'https:' || info.has_custom_certificate)
-    throw Error('Unexpected webhook configuration');
-  await api('setWebhook',{url:info.url, secret_token:env.WEBHOOK_SECRET,
-    max_connections:info.max_connections,allowed_updates:info.allowed_updates,drop_pending_updates:false});
+  try {
+    const info = await api('getWebhookInfo',{});
+    stage = info.url ? 'invalid-url' : 'absent';
+    const url = new URL(info.url);
+    stage = info.has_custom_certificate ? 'custom-certificate' : 'different-origin';
+    if (url.origin !== new URL(env.WORKER_URL).origin || url.protocol !== 'https:' || info.has_custom_certificate)
+      throw Error('Unexpected webhook configuration');
+    await api('setWebhook',{url:info.url, secret_token:env.WEBHOOK_SECRET,
+      max_connections:info.max_connections,allowed_updates:info.allowed_updates,drop_pending_updates:false});
+  } catch {
+    await db.prepare('UPDATE health SET webhook=? WHERE id=1').bind('error:'+stage).run();
+    throw Error('Webhook configuration failed');
+  }
   await db.prepare('UPDATE health SET webhook=? WHERE id=1').bind(version).run();
 }
