@@ -394,8 +394,8 @@
                             <button type="button" class="admin-btn admin-btn-secondary" style="flex:0;padding:7px 12px">Оновити</button>
                         </div>
                         <div role="status" class="admin-section-desc" style="color:var(--primary)">Завантаження…</div>
-                        <dl style="display:grid;grid-template-columns:1fr auto;gap:8px;font-size:13px"></dl>
-                        <div class="admin-section-desc">Лічильники цього Worker від 00:00 UTC. Час запусків за останню добу. Дані можуть відрізнятися від білінгу Cloudflare.</div>
+                        <dl style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,auto);gap:8px;font-size:13px"></dl>
+                        <div class="admin-section-desc">Лічильники Worker від 00:00 UTC. Частки лімітів Free орієнтовні. Черга враховує запис, читання й видалення. Охоплення за 24 год рахуємо з моменту запуску моніторингу.</div>
                     </section>
                     <button class="admin-btn admin-btn-danger" id="reset-stats-btn" style="font-size:12px;padding:10px">Скинути статистику</button>
                 </div>

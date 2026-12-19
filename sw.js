@@ -12,7 +12,7 @@
       ╚═════════╝               
 */
 
-const CACHE_NAME = 'fep-schedule-v25-firestore-iam';
+const CACHE_NAME = 'fep-schedule-v26-portal-monitor';
 const OFFLINE_PAGE = './index.html';
 
 const PRECACHE_URLS = [

@@ -1,3 +1,4 @@
+import * as availability from './availability.mjs';
 import { googleFetch, checkFirestore } from './google.mjs';
 import { handleContent } from './content.mjs';
 import { checkKvBlocked, globalSafeKvGet, globalSafeKvPut, handleKvError, globalSafeKvDelete } from './kv.mjs';
@@ -714,6 +715,10 @@ async function handleRequest(request, env, ctx) {
       if (!env.SYSTEM_DB) return json({error:'Monitoring unavailable'},503);
       const stats=await system.snapshot(env.SYSTEM_DB);
       if (env.GOOGLE_SERVICE_ACCOUNT) stats.firebase=await env.SYSTEM_DB.prepare('SELECT checked,ok FROM firebase_health WHERE id=1').first();
+      if (env.PORTAL_MONITOR==='enabled') {
+        const keys=await getDekanatCredsKeyList(env.PREFS_KV);
+        stats.portal=await availability.dashboard(env.SYSTEM_DB,keys,stats.now);
+      }
       return json(stats);
     }
     if (url.pathname === '/api/admin/journal') {
@@ -1514,12 +1519,20 @@ async function scheduledChecks(event,env,ctx) {
     if (env.GOOGLE_SERVICE_ACCOUNT && env.SYSTEM_DB) {
       await checkFirestore(env,now).catch(()=>console.warn('[system] Firestore check unavailable'));
     }
-    return dispatchGradeChecks(env, event.scheduledTime || now);
+    const dispatch=slot=>dispatchGradeChecks(env,event.scheduledTime||now,slot);
+    if (env.PORTAL_MONITOR==='enabled') return availability.tick(env,now,dispatch);
+    return dispatch();
 }
 
 async function consumeChecks(batch,env,ctx) {
     // max_batch_size=1 gives each pair its own external request budget.
     for (const message of batch.messages) {
+      const monitor=env.PORTAL_MONITOR==='enabled';
+      // A complete recovery sweep replaces delayed jobs from before the outage.
+      if (monitor && await availability.paused(env.SYSTEM_DB)) {
+        message.ack();
+        continue;
+      }
       const keys = message.body.keys;
       const result = await runDekanatAutoCheck(env, ctx, {
         keys, skipMs: 0, reverse: message.attempts > 1
@@ -1533,6 +1546,13 @@ async function consumeChecks(batch,env,ctx) {
         if (env.metrics.checks) env.metrics.lastCheck = Date.now();
         if (upstreamErrors.length || env.metrics.checks)
           await system.report(env.SYSTEM_DB,upstreamErrors.length > 0).catch(()=>console.warn('[system] health unavailable'));
+      }
+      if (monitor) {
+        await availability.trackChecks(env,users,Date.now());
+        if (users.some(u=>u.error==='DEKANAT_MAINTENANCE')) {
+          message.ack();
+          continue;
+        }
       }
       const failed = !result.ok || result.users?.some(u =>
         u.partialFetch || u.pendingCount || u.skipped === 'subrequest_budget' ||
@@ -1556,10 +1576,10 @@ function gradeSlot({hour, minute}) {
   return offset < 200 && offset % 10 === 0 ? offset / 10 : null;
 }
 
-async function dispatchGradeChecks(env, scheduledTime) {
+async function dispatchGradeChecks(env, scheduledTime, recoverySlot) {
   const local = getKyivDateParts(new Date(scheduledTime));
-  let slot = gradeSlot(local);
-  if (slot !== null && env.SYSTEM_DB) {
+  let slot = recoverySlot ?? gradeSlot(local);
+  if (recoverySlot == null && slot !== null && env.SYSTEM_DB) {
     const state = await system.health(env.SYSTEM_DB).catch(()=>null);
     if (state?.until_ms > scheduledTime && (local.hour < 1 || local.hour >= 8)) {
       // Serve all 20 buckets at half speed during a multi-batch failure.
@@ -1723,6 +1743,7 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
             ReferenceError:'REFERENCE',SyntaxError:'PARSE'})[fetchErr.name] || 'OTHER';
           const error = known!=='OTHER' ? known : (diagnostic.stage || 'INIT')+'_'+category;
           userResults.push({ userId, user_name, error });
+          if (env.PORTAL_MONITOR==='enabled' && error==='DEKANAT_MAINTENANCE') break;
           continue;
         }
 

@@ -469,4 +469,4 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
   };
 }
 
-export { currentPlan, fetchDekanatGrades, GRADE_REQUEST_LIMIT };
+export { decodeDekanatPage, currentPlan, fetchDekanatGrades, GRADE_REQUEST_LIMIT };
