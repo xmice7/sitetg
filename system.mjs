@@ -76,6 +76,11 @@ export async function maintenance(env, now) {
     await db.prepare('DELETE FROM grade_failures WHERE hour<?').bind(Math.floor(now/3600000)-24*31).run();
     await db.prepare('DELETE FROM usage_hour WHERE hour<?').bind(Math.floor(now/3600000)-24*31).run();
   }
+  if (env.ADAPTIVE_CHECKS==='enabled' && Math.floor(now/60000)%1440===0) {
+    await db.prepare('DELETE FROM grade_delivery WHERE lease<?').bind(now-180*86400000).run();
+    await db.prepare('DELETE FROM grade_dispatch WHERE dispatched<?').bind(now-7*86400000).run();
+    await db.prepare('DELETE FROM grade_duration WHERE hour<?').bind(Math.floor(now/3600000)-24*31).run();
+  }
   if (!env.WEBHOOK_SECRET || !env.BOT_TOKEN) return;
   const version = env.HOOK_VERSION;
   if (!version || (await db.prepare('SELECT webhook FROM health WHERE id=1').first()).webhook === version) return;

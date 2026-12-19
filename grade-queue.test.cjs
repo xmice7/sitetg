@@ -184,3 +184,40 @@ test('manual clicks during a cache read make one forced request and do not impos
   await refresh(true);
   assert.deepEqual(calls,[false,true,true]);
 });
+
+test('server uses latest complete check for freshness, falls back during maintenance or partial data',async()=>{
+  const api=runtime();
+  api.Response=Response;
+  const {env,db,data}=fixture();
+  const snapshot={...data(2),absencesVersion:2,studyPlan:{...api.studyTerm(),checkedAt:Date.now(),subjects:[{subject:'math'}]}};
+  db.set('dekanat_cache:42',JSON.stringify({ts:Date.now()-86400000,data:snapshot}));
+  api.verifyUserAccess=async()=>true;
+  api.signDekanatToken=async()=>'mock';
+  api.decryptDekanatCreds=async()=>({wasEncrypted:true,creds:{user_name:'test',user_pwd:'test'}});
+  env.PORTAL_MONITOR='enabled';
+  const status={state:'up',checked:Date.now()-10000};
+  env.SYSTEM_DB={prepare:()=>({bind:()=>({first:async()=>status})})};
+  let fetches=0;
+  api.fetchDekanatGrades=async()=>{fetches++;return {...snapshot,...data(1),partialFetch:true}};
+  const refresh=async forceRefresh=>{
+    const url=new URL('https://example.org/dekanat/grades');
+    const req=new Request(url,{method:'POST',body:JSON.stringify({userId:'42',forceRefresh})});
+    return (await api.handleDekanatRoutes(req,env,{},url)).json();
+  };
+  assert.equal((await refresh(false)).lastSync,status.checked);
+  status.state='down';
+  assert.equal((await refresh(true)).offline,true);
+  assert.equal(fetches,0);
+  status.state='up';
+  const partial=await refresh(true);
+  assert.equal(fetches,1);
+  assert.equal(partial.offline,true);
+  assert.equal(partial.data.subjects[0].grades.length,2);
+});
+
+test('unchanged complete D1 journal avoids a history query and recurring writes',async()=>{
+  const api=runtime(),{env,data}=fixture();
+  env.PREFS_KV={isStudentKey:()=>true,get:async()=>assert.fail(),put:async()=>assert.fail()};
+  const result=await api.syncGradeNotifications(env,42,{data:data(2)},data(2),{count:0});
+  assert.equal(result.added,0);
+});

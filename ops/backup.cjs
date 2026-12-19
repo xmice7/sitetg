@@ -156,6 +156,30 @@ function save(kind,data){
   return {count,file:path.basename(file)};
 }
 
+// Re-open archived files independently of the in-memory snapshot used during save.
+function auditArchives(folder=path.join(root(),'snapshots'),now=Date.now(),decode=b=>dpapi(b,'Unprotect')){
+  const report={};
+  for(const kind of ['d1','firestore']){
+    const files=fs.readdirSync(folder).filter(f=>new RegExp('^'+kind+'-[0-9]+[.]dpapi$').test(f)).sort().reverse();
+    const results=[];
+    // Rotate older archives once daily, always checking the newest file as well.
+    const chosen=files.slice(0,1);
+    if(files.length>1) chosen.push(files[1+Math.floor(now/86400000)%(files.length-1)]);
+    for(const file of chosen){
+      try {
+        const snapshot=JSON.parse(decode(fs.readFileSync(path.join(folder,file))));
+        assert.equal(snapshot.kind,kind);
+        assert.equal(file,kind+'-'+snapshot.created+'.dpapi');
+        const count=verify(snapshot);
+        assert.ok(count>0);
+        results.push({file,count});
+      } catch { results.push({file,error:'RESTORE_FAILED'}); }
+    }
+    report[kind]={ok:results.length>0 && results.every(r=>!r.error),results};
+  }
+  return report;
+}
+
 async function run(){
   fs.mkdirSync(root(),{recursive:true});
   const status={started:new Date().toISOString()};
@@ -168,12 +192,20 @@ async function run(){
       process.exitCode=1;
     }
   }
+  try {
+    status.restore=auditArchives();
+    if(Object.values(status.restore).some(r=>!r.ok)) process.exitCode=1;
+  } catch { status.restore={error:'ARCHIVE_UNAVAILABLE'}; process.exitCode=1; }
   fs.writeFileSync(path.join(root(),'status.json'),JSON.stringify(status,null,2));
   console.log(JSON.stringify(status));
 }
-module.exports={verify,snapshotD1,save,cloudflare,root};
+module.exports={auditArchives,verify,snapshotD1,save,cloudflare,root};
 if(require.main===module) {
-  if(process.argv[2]==='--verify'){
+  if(process.argv[2]==='--audit'){
+    const report=auditArchives();
+    console.log(JSON.stringify(report));
+    if(Object.values(report).some(r=>!r.ok)) process.exitCode=1;
+  } else if(process.argv[2]==='--verify'){
     try {
       const filename=process.argv[3];
       assert.match(filename,/^(d1|firestore)-[0-9]+\.dpapi$/);

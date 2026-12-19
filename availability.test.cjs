@@ -169,3 +169,24 @@ test('rolling activity includes current hour and forecast waits after UTC midnig
   assert.equal(forecast(500,Date.parse('2026-12-19T12:00:00Z')),1000);
   assert.equal(forecast(0,start),0);
 });
+
+test('adaptive scheduler suppresses overlapping cron and releases a rejected queue batch',async t=>{
+  const {env,db,sql}=fixture(t);
+  const at=Date.parse('2026-12-21T09:00:00+02:00');
+  const prev=Date.now;
+  Date.now=()=>at;
+  t.after(()=>{Date.now=prev});
+  const keys=Array.from({length:78},(_,i)=>'dekanat_creds:'+(700+i));
+  env.ADAPTIVE_CHECKS='enabled';
+  env.PREFS_KV={get:async()=>JSON.stringify({keys,ts:at}),put:async()=>{}};
+  env.GRADE_CHECKS={sendBatch:async()=>{throw Error('queue rejected')}};
+  const run=()=>worker.scheduled({scheduledTime:at},env,{waitUntil(){ }});
+  await assert.rejects(run(),/queue rejected/);
+  assert.equal(sql.prepare('SELECT count(*) n FROM grade_dispatch').get().n,0);
+  const jobs=[];
+  env.GRADE_CHECKS.sendBatch=async batch=>jobs.push(...batch);
+  await run();
+  await run();
+  assert.equal(jobs.length,2);
+  assert.equal(new Set(jobs.flatMap(j=>j.body.keys)).size,4);
+});

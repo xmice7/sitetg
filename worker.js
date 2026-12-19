@@ -1,3 +1,4 @@
+import * as adaptive from './adaptive.mjs';
 import * as reconnect from './reconnect.mjs';
 import * as availability from './availability.mjs';
 import { googleFetch, checkFirestore } from './google.mjs';
@@ -454,15 +455,24 @@ async function handleDekanatRoutes(request, env, ctx) {
         (await decryptDekanatCreds(await globalSafeKvGet(kv, `dekanat_creds:${sUid}`), env))?.creds;
       if (stored?.user_name !== user_name || stored?.user_pwd !== user_pwd) cached = null;
     }
-    const CACHE_TTL_MS = 15 * 60 * 1000;
-    if (!body.user_pwd && !forceRefresh && cached && cached.data && cached.data.absencesVersion === 2 && (Date.now() - (cached.ts || 0) < CACHE_TTL_MS)) {
+    const CACHE_TTL_MS = 20 * 60 * 1000;
+    let lastComplete=cached?.ts || 0;
+    if (cached && !body.user_pwd && env.PORTAL_MONITOR==='enabled') {
+      const status=await env.SYSTEM_DB.prepare(`SELECT state,
+        (SELECT checked FROM grade_success WHERE cache_key=?) AS checked FROM portal_health WHERE id=1`)
+        .bind('dekanat_cache:'+sUid).first();
+      lastComplete=Math.max(lastComplete,status?.checked||0);
+      if (status?.state==='down') return json({ok:true,data:cached.data,userName:user_name,
+        dekanatToken,cached:true,offline:true,lastSync:lastComplete});
+    }
+    if (!body.user_pwd && !forceRefresh && cached && cached.data && cached.data.absencesVersion === 2 && (Date.now() - lastComplete < CACHE_TTL_MS)) {
       return json({
         ok: true,
         data: cached.data,
         userName: user_name,
         dekanatToken,
         cached: true,
-        lastSync: cached.ts
+        lastSync: lastComplete
       });
     }
 
@@ -516,6 +526,8 @@ async function handleDekanatRoutes(request, env, ctx) {
         }
       }
 
+      if (freshData.partialFetch && cached && !cached.data.partialFetch)
+        return json({ok:true,data:cached.data,userName:user_name,dekanatToken,cached:true,offline:true,lastSync:lastComplete});
       return json({
         ok: true,
         data: freshData,
@@ -536,7 +548,7 @@ async function handleDekanatRoutes(request, env, ctx) {
           dekanatToken,
           cached: true,
           offline: true,
-          lastSync: cached.ts
+          lastSync: lastComplete
         });
       }
       return json({ ok: false, error: 'Сервер Деканату ЛНУ тимчасово недоступний.' }, 502);
@@ -1593,7 +1605,7 @@ function gradeSlot({hour, minute}) {
 async function dispatchGradeChecks(env, scheduledTime, recoverySlot) {
   const local = getKyivDateParts(new Date(scheduledTime));
   let slot = recoverySlot ?? gradeSlot(local);
-  if (recoverySlot == null && slot !== null && env.SYSTEM_DB) {
+  if (env.ADAPTIVE_CHECKS!=='enabled' && recoverySlot == null && slot !== null && env.SYSTEM_DB) {
     const state = await system.health(env.SYSTEM_DB).catch(()=>null);
     if (state?.until_ms > scheduledTime && (local.hour < 1 || local.hour >= 8)) {
       // Serve all 20 buckets at half speed during a multi-batch failure.
@@ -1606,7 +1618,9 @@ async function dispatchGradeChecks(env, scheduledTime, recoverySlot) {
   const keys = await getDekanatCredsKeyList(env.PREFS_KV);
   // Filter after bucketing, so a pause cannot move another student's time slot.
   const bucket = keys.filter((_, index) => index % 20 === slot);
-  const selected = env.RECONNECT_GUARD==='enabled' ? await reconnect.eligible(env.SYSTEM_DB,bucket) : bucket;
+  const selected = env.ADAPTIVE_CHECKS==='enabled'
+    ? await adaptive.plan(env.SYSTEM_DB,keys,scheduledTime,local,slot,recoverySlot!=null)
+    : env.RECONNECT_GUARD==='enabled' ? await reconnect.eligible(env.SYSTEM_DB,bucket) : bucket;
   const jobs = [];
   for (let i = 0; i < selected.length; i += 2) {
     jobs.push({
@@ -1614,18 +1628,34 @@ async function dispatchGradeChecks(env, scheduledTime, recoverySlot) {
       delaySeconds: Math.floor(60 * i / (2 * Math.ceil(selected.length / 2)))
     });
   }
-  if (jobs.length) await env.GRADE_CHECKS.sendBatch(jobs);
+  if (!jobs.length) return;
+  try { await env.GRADE_CHECKS.sendBatch(jobs); }
+  catch (error) {
+    if (env.ADAPTIVE_CHECKS==='enabled') {
+      await env.SYSTEM_DB.prepare('DELETE FROM grade_dispatch WHERE dispatched=?')
+        .bind(Math.floor(scheduledTime/60000)*60000).run();
+    }
+    throw error;
+  }
 }
 
 // Keep undelivered grades outside the public grades data in the same atomic snapshot.
 // A refresh can show a grade immediately without acknowledging Telegram delivery.
 async function syncGradeNotifications(env, userId, cached, freshData, counter, clientKeys = []) {
   const kv = env.PREFS_KV;
-  const known = await getUserKnownGradeKeys(kv, userId);
   // A manual and scheduled fetch can finish in either order in the same isolate.
   const latest = memoryDekanatCache.get(String(userId));
   if (!kv?.isStudentKey && cached && latest?.ts > cached.ts && currentPlan(latest.data)) cached = latest;
   const previous = cached?.data?.subjects;
+  // An unchanged full journal cannot introduce new grades. Keep pending retries on the full path.
+  if (kv?.isStudentKey && previous && !cached.pending?.length && !freshData.partialFetch &&
+      !cached.data.partialFetch && getGradesFingerprint(cached.data)===getGradesFingerprint(freshData)) {
+    const ts=Date.now();
+    memoryDekanatCache.set(String(userId),{ts,data:freshData,pending:[]});
+    memoryDekanatLastChecked.set(String(userId),ts);
+    return {added:0,deliveredAny:false,pendingCount:0};
+  }
+  const known = await getUserKnownGradeKeys(kv, userId);
   const baseline = !Array.isArray(previous) && !known.size && !clientKeys.length;
   const waiting = new Map((cached?.pending || []).map(g => [g.gradeKey, g]));
   for (const key of clientKeys) if (!waiting.has(key)) known.add(key);
@@ -1645,7 +1675,9 @@ async function syncGradeNotifications(env, userId, cached, freshData, counter, c
     }
     if (counter.count + 2 > GRADE_REQUEST_LIMIT) break;
     if (isCoursework(grade.subject)) grade.teacher = active.get(grade.subject).supervisor || '';
-    const result = await notifyTelegramNewGrade(env, userId, grade);
+    const send=skipPush=>notifyTelegramNewGrade(env,userId,skipPush?{...grade,skipPush:true}:grade);
+    const result=env.ADAPTIVE_CHECKS==='enabled'
+      ? await adaptive.deliver(env.SYSTEM_DB,userId,key,send) : await send();
     counter.count += result.subrequestsUsed || 0;
     if (result.delivered || result.disabled || result.permanentFailure || result.alreadySent) {
       known.add(key);
@@ -1668,7 +1700,8 @@ async function syncGradeNotifications(env, userId, cached, freshData, counter, c
   const record = { ts: Date.now(), data: freshData, pending };
   // Never replace the last complete snapshot with a failed fetch.
   const persisted = freshData.partialFetch && cached ? { ...cached, pending } : record;
-  if (kv && (getGradesFingerprint(cached?.data) !== getGradesFingerprint(persisted.data) ||
+  if (kv && (Boolean(cached?.data?.partialFetch)!==Boolean(persisted.data.partialFetch) ||
+      getGradesFingerprint(cached?.data) !== getGradesFingerprint(persisted.data) ||
       JSON.stringify(cached?.pending || []) !== JSON.stringify(pending))) {
     await globalSafeKvPut(kv, `dekanat_cache:${userId}`, JSON.stringify(persisted));
   }
@@ -1714,6 +1747,16 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
       try {
         const sUid = String(userId);
         const nowTs = Date.now();
+        if (options.reverse && options.round && env.ADAPTIVE_CHECKS==='enabled') {
+          const complete=await env.SYSTEM_DB.prepare(`SELECT 1 AS ok FROM grade_success g
+            JOIN student_state s ON s.state_key=g.cache_key WHERE g.cache_key=? AND checked>=?
+            AND s.payload IS NOT NULL AND coalesce(json_array_length(s.payload,'$.pending'),0)=0`)
+            .bind('dekanat_cache:'+sUid,options.round).first();
+          if (complete) {
+            userResults.push({userId,skipped:'already_checked'});
+            continue;
+          }
+        }
         if (env.RECONNECT_GUARD==='enabled' && await reconnect.paused(env.SYSTEM_DB,sUid)) {
           userResults.push({userId,skipped:'reconnect_required'});
           continue;

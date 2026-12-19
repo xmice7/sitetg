@@ -12,7 +12,7 @@
       ╚═════════╝               
 */
 
-const CACHE_NAME = 'fep-schedule-v28-admin-monitor';
+const CACHE_NAME = 'fep-schedule-v29-grade-cache';
 const OFFLINE_PAGE = './index.html';
 
 const PRECACHE_URLS = [

@@ -53,3 +53,20 @@ test('recovery uses an official external form without submitting the journal pas
   assert.match(text,/tel:\+380322394842/);
   assert.doesNotMatch(text,/<input|<form|onclick=/);
 });
+
+test('scheduled archive audit checks older files and flags corruption or missing backups',t=>{
+  const {auditArchives}=require('./ops/backup.cjs');
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'sitetg-audit-'));
+  const files=['firestore-100.dpapi','firestore-200.dpapi'];
+  t.after(()=>{for (const f of files) fs.unlinkSync(path.join(dir,f));fs.rmdirSync(dir)});
+  const doc={name:'projects/telegram-xmice/databases/(default)/documents/demo/1'};
+  for(const [i,f] of files.entries()) fs.writeFileSync(path.join(dir,f),JSON.stringify({kind:'firestore',version:1,created:(i+1)*100,docs:[doc]}));
+  const audit=()=>auditArchives(dir,0,b=>b);
+  assert.ok(audit().firestore.ok);
+  assert.equal(audit().d1.ok,false);
+  fs.writeFileSync(path.join(dir,files[0]),'damaged');
+  const result=audit().firestore;
+  assert.equal(result.ok,false);
+  assert.equal(result.results[1].error,'RESTORE_FAILED');
+  assert.equal(result.results[0].count,1);
+});

@@ -95,3 +95,10 @@ WHEN OLD.state='down' AND NEW.state='up'
 BEGIN
  UPDATE portal_incidents SET ended=NEW.changed WHERE ended IS NULL;
 END;
+
+CREATE TABLE IF NOT EXISTS grade_dispatch (
+ uid TEXT PRIMARY KEY, dispatched INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS grade_delivery (
+ id TEXT PRIMARY KEY, lease INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0
+);

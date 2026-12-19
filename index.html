@@ -897,7 +897,7 @@
                     </div>
 
                     <div id="grades-offline-banner" class="grades-offline-notice" style="display:none;">
-                        🛡️ Відображається збережена копія журналу (Деканат тимчасово не відповідає).
+                        Показано збережені оцінки. Повне оновлення поки недоступне.
                     </div>
                 </div>
 
@@ -4149,7 +4149,10 @@ function initDekanatGrades() {
 
     // Ignore pre-migration caches and roll over on the same Kyiv dates as the Worker.
     function readPlanGrades() {
-        const data = JSON.parse(localStorage.getItem('dekanat_grades_cache') || 'null');
+        let data;
+        try { data=JSON.parse(localStorage.getItem('dekanat_grades_cache') || 'null'); }
+        catch { return null; }
+        if (data?._cacheOwner !== undefined && data._cacheOwner !== getTelegramUserId()) return null;
         const plan = data?.studyPlan;
         if (!plan?.subjects?.length || plan.subjects.length !== data.subjects?.length ||
             !plan.subjects.every((row, i) => row.subject === data.subjects[i]?.subject)) return null;
@@ -4194,6 +4197,7 @@ function initDekanatGrades() {
     }
     updateCardPreview();
 
+    let lastRenderedHash = '';
     // Pre-populate modal view on startup so it never needs to calculate height upon opening
     try {
         const _sName = localStorage.getItem('dekanat_user_name');
@@ -4202,7 +4206,7 @@ function initDekanatGrades() {
         const _cached = readPlanGrades();
         const _lastSync = Number(localStorage.getItem('dekanat_last_sync') || '0');
         if (_sName && (_sTok || _sPwd) && _cached && _cached.subjects && _cached.absencesVersion === 2) {
-            renderGradesData(_cached, false, _lastSync);
+            renderGradesData(_cached, _cached._offline || !navigator.onLine, _lastSync);
         } else if (!_sName || (!_sTok && !_sPwd)) {
             showView('auth');
         }
@@ -4214,7 +4218,6 @@ function initDekanatGrades() {
         if (loadingView) loadingView.style.display = view === 'loading' ? 'block' : 'none';
     }
 
-    let lastRenderedHash = '';
     function renderGradesData(data, isOffline = false, lastSync = Date.now()) {
         if (!data) return;
 
@@ -4359,7 +4362,7 @@ function initDekanatGrades() {
         if (!storedName || (!storedTok && !storedPwd)) {
             if (hasVerifiedTelegramAuth()) {
                 showView('loading');
-                loadGrades(false, { silentRestore: true });
+                refreshGrades(false, { silentRestore: true });
                 return;
             }
             try {
@@ -4381,18 +4384,17 @@ function initDekanatGrades() {
         } catch(e) {}
 
         if (cached && cached.subjects && cached.absencesVersion === 2) {
-            renderGradesData(cached, false, lastSync);
-            if (Date.now() - lastSync > 15 * 60 * 1000) {
-                setTimeout(() => refreshGrades(false), 800);
-            }
+            renderGradesData(cached, cached._offline || !navigator.onLine, lastSync);
+            if (navigator.onLine && (cached._offline || Date.now()-lastSync >= 20*60000))
+                refreshGrades(false);
         } else {
             showView('loading');
-            refreshGrades(true);
+            refreshGrades(false);
         }
     }
 
     let activeGradesRefresh = null;
-    function refreshGrades(forceRefresh = true) {
+    function refreshGrades(forceRefresh = true, opts = {}) {
         if (activeGradesRefresh) {
             // If an automatic cache read is running, follow it with one real refresh.
             if (forceRefresh && !activeGradesRefresh.forced) {
@@ -4400,7 +4402,9 @@ function initDekanatGrades() {
             }
             return activeGradesRefresh.promise;
         }
-        const promise = loadGrades(forceRefresh).finally(() => { activeGradesRefresh = null; });
+        const promise = loadGrades(forceRefresh,opts).finally(() => {
+            if (activeGradesRefresh?.promise === promise) activeGradesRefresh = null;
+        });
         activeGradesRefresh = { forced: forceRefresh, promise };
         return promise;
     }
@@ -4413,10 +4417,10 @@ function initDekanatGrades() {
         const userId = getTelegramUserId();
         const verifiedTg = hasVerifiedTelegramAuth();
         const silentRestore = !!opts.silentRestore;
-        const background = !!opts.background;
+        const background = !!opts.background && !modal.classList.contains('active');
 
         if (!verifiedTg && (!storedName || (!storedTok && !storedPwd))) {
-            if (!background) {
+            if (!background || modal.classList.contains('active')) {
                 updateGradesReauthHint();
                 showView('auth');
             }
@@ -4466,9 +4470,17 @@ function initDekanatGrades() {
 
             const json = await res.json();
             if (refreshBtn && !background) refreshBtn.classList.remove('spinning');
+            if (userId !== getTelegramUserId() || storedName !== (localStorage.getItem('dekanat_user_name') || '') ||
+                storedTok !== (localStorage.getItem('dekanat_auth_token') || '')) return false;
 
             if (json.ok && json.data) {
-                localStorage.setItem('dekanat_grades_cache', JSON.stringify(json.data));
+                const previous=json.data.partialFetch && readPlanGrades();
+                if (previous && !previous.partialFetch) {
+                    json.data=previous;
+                    json.lastSync=Number(localStorage.getItem('dekanat_last_sync'));
+                }
+                json.offline=!!(json.offline || previous || json.data.partialFetch);
+                localStorage.setItem('dekanat_grades_cache', JSON.stringify({...json.data,_cacheOwner:userId,_offline:json.offline}));
                 localStorage.setItem('dekanat_last_sync', String(json.lastSync || Date.now()));
                 if (json.userName) {
                     localStorage.setItem('dekanat_user_name', json.userName);
@@ -4493,13 +4505,13 @@ function initDekanatGrades() {
                 }
                 return true;
             } else if (json.error === 'NO_CREDENTIALS' && silentRestore) {
-                if (!background) {
+                if (!background || modal.classList.contains('active')) {
                     updateGradesReauthHint();
                     showView('auth');
                 }
                 return false;
             } else if (json.error === 'AUTH_REQUIRED') {
-                if (!background) {
+                if (!background || modal.classList.contains('active')) {
                     haptic('error');
                     if (storedTok) localStorage.removeItem('dekanat_auth_token');
                     if (authError) {
@@ -4511,7 +4523,7 @@ function initDekanatGrades() {
                 }
                 return false;
             } else if (json.error === 'AUTH_INVALID_CREDENTIALS' || json.error === 'NO_CREDENTIALS') {
-                if (!background) {
+                if (!background || modal.classList.contains('active')) {
                     haptic('error');
                     localStorage.removeItem('dekanat_auth_token');
                     if (authError) {
@@ -4528,7 +4540,7 @@ function initDekanatGrades() {
                     if (!background || modal.classList.contains('active')) {
                         renderGradesData(cached, true, Number(localStorage.getItem('dekanat_last_sync') || '0'));
                     }
-                } else if (!background) {
+                } else if (!background || modal.classList.contains('active')) {
                     showGlobalToast(json.error || 'Не вдалося завантажити журнал Деканату. Спробуйте пізніше.', '⚠️', 3500, 'warning');
                     showView('auth');
                 }
@@ -4541,7 +4553,7 @@ function initDekanatGrades() {
                 if (!background || modal.classList.contains('active')) {
                     renderGradesData(cached, true, Number(localStorage.getItem('dekanat_last_sync') || '0'));
                 }
-            } else if (!background) {
+            } else if (!background || modal.classList.contains('active')) {
                 showView('auth');
             }
             return false;
@@ -4551,7 +4563,7 @@ function initDekanatGrades() {
     window.autoRestoreDekanatGrades = async () => {
         if (!hasVerifiedTelegramAuth()) return false;
         if (localStorage.getItem('dekanat_auth_token')) return true;
-        return await loadGrades(false, { silentRestore: true, background: true });
+        return await refreshGrades(false, { silentRestore: true, background: true });
     };
     setTimeout(() => {
         if (hasVerifiedTelegramAuth() && !localStorage.getItem('dekanat_auth_token')) {
@@ -4619,7 +4631,7 @@ function initDekanatGrades() {
                         // Browser-only mode without verified Telegram session keeps local fallback
                         sessionStorage.setItem('dekanat_user_pwd', userPwd);
                     }
-                    localStorage.setItem('dekanat_grades_cache', JSON.stringify(json.data));
+                    localStorage.setItem('dekanat_grades_cache', JSON.stringify({...json.data,_cacheOwner:userId}));
                     localStorage.setItem('dekanat_last_sync', String(json.lastSync || Date.now()));
                     if (reauthTgBtn) reauthTgBtn.style.display = 'none';
                     if (authError) authError.style.display = 'none';
