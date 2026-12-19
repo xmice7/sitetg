@@ -3293,3 +3293,23 @@ input[type=range].hue-slider::-moz-range-thumb {
 #system-stats .monitor-bars i:first-child {background:#e35656;flex-shrink:0}
 #system-stats .monitor-bars [aria-pressed=true] {outline:1px solid var(--primary);outline-offset:1px}
 #system-stats summary {color:var(--primary);cursor:pointer;padding:8px 0;font-weight:600}
+
+#grades-invite:not([hidden]) {
+    display:flex;align-items:center;margin:0 0 12px;border-radius:14px;
+    background:rgba(16,185,129,.09);border:1px solid rgba(16,185,129,.23);
+}
+#grades-invite button {border:0;background:transparent;cursor:pointer;font-family:inherit;color:var(--text-main)}
+#grades-invite-open {display:flex;align-items:center;gap:8px;text-align:left;flex:1;padding:8px 0 8px 10px;font-size:12px;line-height:1.45}
+#grades-invite-open strong {display:block;font-size:12.5px;font-weight:700}
+#grades-invite-open span:first-child {font-size:19px}
+#grades-invite-open b {color:#099865}
+#grades-invite-close {width:36px;min-height:44px;padding:0;font-size:20px;opacity:.7}
+@media(max-width:390px){
+    #grades-invite-open {font-size:11.5px;gap:5px;padding-left:7px}
+    #grades-invite-open strong {font-size:12px}
+    #grades-invite-open span:first-child {font-size:15px}
+}
+@media(max-width:355px){
+    #grades-invite-open span:first-child {display:none}
+    #grades-invite-open, #grades-invite-open strong {font-size:11px}
+}

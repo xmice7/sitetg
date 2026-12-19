@@ -233,6 +233,14 @@
                 <button class="day-btn" data-tab="this_week">Цей тиждень<span class="tab-sub-badge" id="tab-badge-this-week"></span></button>
                 <button class="day-btn" data-tab="next_week">Наст. тиждень<span class="tab-sub-badge" id="tab-badge-next-week"></span></button>
             </nav>
+            <aside id="grades-invite" hidden aria-label="Підключення оцінок">
+                <button type="button" id="grades-invite-open">
+                    <span aria-hidden="true">🎓</span>
+                    <span><strong>Вже 78 студентів підключили «Мої бали»</strong>
+                    Приєднуйся й отримуй оцінки в Telegram. <b aria-hidden="true">→</b></span>
+                </button>
+                <button type="button" id="grades-invite-close" aria-label="Приховати на 7 днів">×</button>
+            </aside>
             <div id="schedule-banners"></div>
             <main class="schedule-list" id="schedule-container"></main>
 
@@ -4492,6 +4500,7 @@ function initDekanatGrades() {
                     // Purge legacy plaintext password from browser storage once server encrypted session is active!
                     sessionStorage.removeItem('dekanat_user_pwd');
                 }
+                updateInvite();
                 if (reauthTgBtn) reauthTgBtn.style.display = 'none';
                 if (authError) authError.style.display = 'none';
 
@@ -4560,10 +4569,29 @@ function initDekanatGrades() {
         }
     }
 
+    const invite=document.getElementById('grades-invite');
+    const inviteKey=()=> 'grades_invite_until:'+(getTelegramUserId() || 'local');
+    function updateInvite() {
+        invite.hidden=!!(localStorage.getItem('dekanat_auth_token') ||
+            sessionStorage.getItem('dekanat_user_pwd') ||
+            Number(localStorage.getItem(inviteKey()))>Date.now());
+    }
+    document.getElementById('grades-invite-open').onclick=()=>openCard.click();
+    document.getElementById('grades-invite-close').onclick=()=>{
+        invite.hidden=true;
+        localStorage.setItem(inviteKey(),String(Date.now()+7*86400000));
+    };
+    window.addEventListener('storage',e=>{
+        if (!e.key || e.key===inviteKey() || e.key==='dekanat_auth_token') updateInvite();
+    });
+    if (!hasVerifiedTelegramAuth()) updateInvite();
+
     window.autoRestoreDekanatGrades = async () => {
         if (!hasVerifiedTelegramAuth()) return false;
-        if (localStorage.getItem('dekanat_auth_token')) return true;
-        return await refreshGrades(false, { silentRestore: true, background: true });
+        if (localStorage.getItem('dekanat_auth_token')) { updateInvite(); return true; }
+        invite.hidden=true;
+        try { return await refreshGrades(false, { silentRestore: true, background: true }); }
+        finally { updateInvite(); }
     };
     setTimeout(() => {
         if (hasVerifiedTelegramAuth() && !localStorage.getItem('dekanat_auth_token')) {
@@ -4633,6 +4661,7 @@ function initDekanatGrades() {
                     }
                     localStorage.setItem('dekanat_grades_cache', JSON.stringify({...json.data,_cacheOwner:userId}));
                     localStorage.setItem('dekanat_last_sync', String(json.lastSync || Date.now()));
+                    updateInvite();
                     if (reauthTgBtn) reauthTgBtn.style.display = 'none';
                     if (authError) authError.style.display = 'none';
 
@@ -4700,6 +4729,7 @@ function initDekanatGrades() {
             localStorage.removeItem('dekanat_grades_cache');
             localStorage.removeItem('dekanat_last_sync');
             localStorage.removeItem('dekanat_student_fullname');
+            updateInvite();
 
             if (userPwdInput) userPwdInput.value = '';
             if (authError) authError.style.display = 'none';
