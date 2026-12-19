@@ -5173,7 +5173,19 @@ function initDekanatGrades() {
         }
     }
     window.addEventListener('hashchange', checkGradesHash);
-    setTimeout(checkGradesHash, 350);
+    // Telegram supplies its own fragment when opening an inline web_app button.
+    const launchUrl = new URL(window.location.href);
+    if (launchUrl.searchParams.get('connect') === 'grades') {
+        modal.style.zIndex='10000'; // Keep the group picker available underneath on first launch.
+        launchUrl.searchParams.delete('connect');
+        history.replaceState(null, '', launchUrl.pathname + launchUrl.search + launchUrl.hash);
+        const title = authView.querySelector('.grades-hero-title');
+        if (title) title.textContent = 'Підключити «Мої бали»';
+        if (loginBtnText) loginBtnText.textContent = 'Підключити «Мої бали»';
+        openCard.click();
+    } else {
+        setTimeout(checkGradesHash, 350);
+    }
 
     if (legendOpenBtn && legendModal) {
         legendOpenBtn.addEventListener('click', () => {

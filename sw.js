@@ -12,7 +12,7 @@
       ╚═════════╝               
 */
 
-const CACHE_NAME = 'fep-schedule-v30-grades-invite';
+const CACHE_NAME = 'fep-schedule-v31-grades-launch';
 const OFFLINE_PAGE = './index.html';
 
 const PRECACHE_URLS = [
