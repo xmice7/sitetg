@@ -17,7 +17,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <meta name="theme-color" content="#1e293b">
+    <meta name="theme-color" content="#000000">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <link rel="icon" type="image/png" href="./logo-96.png">
@@ -1484,20 +1484,12 @@
                             <span class="ios-theme-label">Світла</span>
                             <span class="ios-radio-dot"></span>
                         </button>
-                        <button type="button" class="theme-btn ios-theme-card" data-theme-val="dark" title="Темна тема">
+                        <button type="button" class="theme-btn ios-theme-card" data-theme-val="dark" title="Темна тема (OLED)">
                             <div class="ios-screen-preview preview-theme-dark">
                                 <div class="preview-bar"></div>
                                 <div class="preview-tile"></div>
                             </div>
                             <span class="ios-theme-label">Темна</span>
-                            <span class="ios-radio-dot"></span>
-                        </button>
-                        <button type="button" class="theme-btn ios-theme-card" data-theme-val="black" title="OLED Чорна тема">
-                            <div class="ios-screen-preview preview-theme-black">
-                                <div class="preview-bar"></div>
-                                <div class="preview-tile"></div>
-                            </div>
-                            <span class="ios-theme-label">OLED</span>
                             <span class="ios-radio-dot"></span>
                         </button>
                     </div>
@@ -2235,6 +2227,11 @@ const gKey = (groupId, suffix) => groupId ? `${groupId}_${suffix}` : suffix;
 const gget = (groupId, suffix, def) => storage.get(gKey(groupId, suffix), def);
 const gset = (groupId, suffix, val) => storage.set(gKey(groupId, suffix), val);
 
+// Older devices and cloud profiles can still supply black, oled, dotted or lines.
+function normalizeTheme(value) {
+    return value === 'light' ? 'light' : 'dark';
+}
+
 function getGroupLabel(groupId = ACTIVE_GROUP) { return toGroupName(groupId); }
 
 
@@ -2318,8 +2315,7 @@ const CloudSync = {
                 renderNeeded = true;
             }
             if (cloud.theme) {
-                let syncTheme = cloud.theme === 'oled' ? 'black' : cloud.theme;
-                if (syncTheme === 'dotted' || syncTheme === 'lines') syncTheme = 'dark';
+                const syncTheme = normalizeTheme(cloud.theme);
                 if (syncTheme !== document.documentElement.getAttribute('data-theme')) {
                     document.documentElement.setAttribute('data-theme', syncTheme);
                     storage.set('theme', syncTheme);
@@ -2437,9 +2433,9 @@ const colors = {
     lime:    { main:'#84cc16', hover:'#65a30d', light:'rgba(132,204,22,0.12)',  btnBg:'linear-gradient(135deg,#84cc16,#65a30d)', btnShadow:'0 4px 14px rgba(132,204,22,0.5)' },
     red:     { main:'#ef4444', hover:'#dc2626', light:'rgba(239,68,68,0.12)',   btnBg:'linear-gradient(135deg,#ef4444,#dc2626)', btnShadow:'0 4px 14px rgba(239,68,68,0.5)'  },
 };
-let rawTheme = gget(ACTIVE_GROUP,'theme','dark');
-if (rawTheme === 'oled') rawTheme = 'black';
-if (rawTheme === 'dotted' || rawTheme === 'lines') rawTheme = 'dark';
+const savedTheme = gget(ACTIVE_GROUP,'theme','dark');
+const rawTheme = normalizeTheme(savedTheme);
+if (savedTheme !== rawTheme) gset(ACTIVE_GROUP,'theme',rawTheme);
 const DEFAULT_WINTER_SNOW = (() => { const m = new Date().getMonth(); return (m === 11 || m === 0 || m === 1) ? 'true' : 'false'; })();
 let state = {
     scheduleGroup: ACTIVE_GROUP,       
@@ -2789,7 +2785,7 @@ function initNewSettings() {
 
                 const themeContainer = sec.querySelector('.ios-themes-container');
                 if (themeContainer) {
-                    const themeMatch = secMatch || 'тема оформлення колір light dark black oled'.includes(query);
+                    const themeMatch = secMatch || 'тема оформлення колір світла темна чорна light dark black oled'.includes(query);
                     themeContainer.style.display = themeMatch ? '' : 'none';
                     if (themeMatch) hasVisibleItem = true;
                 }
@@ -2809,8 +2805,13 @@ function initNewSettings() {
     }
 }
 function updateThemeUI() {
+    document.querySelector('meta[name="theme-color"]').content = state.theme === 'light' ? '#f8fafc' : '#000000';
     if (els.themeBtns) {
-        els.themeBtns.forEach(btn => btn.classList.toggle('active', btn.dataset.themeVal === state.theme));
+        els.themeBtns.forEach(btn => {
+            const selected = btn.dataset.themeVal === state.theme;
+            btn.classList.toggle('active', selected);
+            btn.setAttribute('aria-pressed', String(selected));
+        });
     }
 }
 
