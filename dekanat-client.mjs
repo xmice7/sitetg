@@ -8,6 +8,15 @@ import { win1251Decoder, encodeForm } from './dekanat-encoding.mjs';
 
 const DEKANAT_CLASSMAN_URL = 'https://dekanat.lnu.edu.ua/cgi-bin/classman.cgi';
 
+// The university also serves its maintenance notice as a successful HTTP 200.
+function decodeDekanatPage(buffer) {
+  const html = win1251Decoder.decode(buffer);
+  if (/технічне\s+обслуговування|тривають\s+технічні\s+роботи/i.test(html)) {
+    throw Error('DEKANAT_MAINTENANCE');
+  }
+  return html;
+}
+
 function parseCookiesFromHeaders(headers, existingJar = new Map()) {
   const jar = new Map(existingJar);
   if (!headers) return jar;
@@ -75,7 +84,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
   let cookieJar = parseCookiesFromHeaders(initRes.headers);
 
   const initBuf = await initRes.arrayBuffer();
-  const initHtml = win1251Decoder.decode(initBuf);
+  const initHtml = decodeDekanatPage(initBuf);
 
   const actionMatch = initHtml.match(/action=["\x27]([^"\x27]+)["\x27]/i);
   const tMatch = initHtml.match(/name=["\x27]t["\x27][^>]*value=["\x27]([^"\x27]*)["\x27]/i);
@@ -137,7 +146,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
 
   if (!postRes.ok) throw new Error(diagnostic.stage+'_HTTP_'+postRes.status);
   const postBuf = await postRes.arrayBuffer();
-  postHtml = win1251Decoder.decode(postBuf);
+  postHtml = decodeDekanatPage(postBuf);
 
   if (/Ви невірно вказали Прізвище або № залікової книжки/i.test(postHtml)) {
     throw new Error("AUTH_INVALID_CREDENTIALS");
@@ -191,9 +200,10 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
       });
       if (pRes.ok) {
         const pBuf = await pRes.arrayBuffer();
-        studyPlan = parseStudyPlan(win1251Decoder.decode(pBuf), term, diagnostic) || previousPlan;
+        studyPlan = parseStudyPlan(decodeDekanatPage(pBuf), term, diagnostic) || previousPlan;
       } else diagnostic.planError = 'PLAN_HTTP_'+pRes.status;
     } catch (err) {
+      if (err.message==='DEKANAT_MAINTENANCE') throw err;
       diagnostic.planError = err.message==='SUBREQUEST_BUDGET' ? err.message
         : err.message==='INVALID_PLAN_URL' ? 'PLAN_URL'
         : ['TimeoutError','AbortError'].includes(err.name) ? 'PLAN_TIMEOUT' : 'PLAN_NETWORK';
@@ -291,9 +301,11 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
     if (n7Res.ok) {
       cookieJar = parseCookiesFromHeaders(n7Res.headers, cookieJar);
       const n7Buf = await n7Res.arrayBuffer();
-      n7Html = win1251Decoder.decode(n7Buf);
+      n7Html = decodeDekanatPage(n7Buf);
     }
-  } catch (e) {}
+  } catch (e) {
+    if (e.message==='DEKANAT_MAINTENANCE') throw e;
+  }
 
   if (n7Html) {
     const n7GrpMatch = n7Html.match(/name=["\x27]grp["\x27][^>]*value=["\x27]([^"\x27]*)["\x27]/i);
@@ -362,9 +374,10 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
           });
           if (!res.ok) return { opt, html: null, failed: true };
           const buf = await res.arrayBuffer();
-          const html = win1251Decoder.decode(buf);
+          const html = decodeDekanatPage(buf);
           return { opt, html, failed: /Access violation|Internal Application Error/i.test(html) };
         } catch (e) {
+          if (e.message==='DEKANAT_MAINTENANCE') throw e;
           return { opt, html: null, failed: true };
         }
       });
@@ -399,7 +412,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
         signal: AbortSignal.timeout(6000)
       });
       if (!summary.ok) throw new Error('SEMESTER_SUMMARY_UNAVAILABLE');
-      const score = parseCourseworkScore(win1251Decoder.decode(await summary.arrayBuffer()));
+      const score = parseCourseworkScore(decodeDekanatPage(await summary.arrayBuffer()));
       if (score !== null) {
         applyParsedSubject({ subject: course.subject }, {
           matched: true, total: score, summaryAbsences: 0,
@@ -407,7 +420,9 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
             date: '', value: score, isAbsence: false }]
         });
       }
-    } catch {
+    } catch (e) {
+      if (e.message==='DEKANAT_MAINTENANCE') throw e;
+      diagnostic.failedStage='summary';
       failedSubjectCount++;
     }
   }

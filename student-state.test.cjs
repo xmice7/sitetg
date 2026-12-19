@@ -178,3 +178,24 @@ test('a rejected login and an unavailable plan are separate outcomes even with a
     ['AUTH_INVALID_CREDENTIALS','PLAN_NO_SESSION']);
   assert.equal(await f.store().get('dekanat_cache:16'),null);
 });
+
+test('HTTP 200 maintenance page stops before credentials are sent and preserves D1 grades',async t=>{
+  const f=fixture();
+  f.activate();
+  const prev=global.fetch;
+  t.after(()=>{global.fetch=prev});
+  const key='dekanat_creds:17',cache='dekanat_cache:17';
+  f.original.set(key,await require('./auth.mjs').encryptDekanatCreds({user_name:'test',user_pwd:'demo'},f.env));
+  const original=JSON.stringify({data:{subjects:[]},pending:[{gradeKey:'example'}]});
+  await f.store().put(cache,original);
+  const decoder=new TextDecoder('windows-1251');
+  const chars=Array.from({length:256},(_,i)=>decoder.decode(Uint8Array.of(i)));
+  const html=Uint8Array.from([...'Технічне обслуговування. Тривають технічні роботи.'],c=>chars.indexOf(c));
+  const calls=[],actions=[];
+  global.fetch=async(url,options)=>{calls.push(options.method||'GET');return new Response(html)};
+  await worker.queue({messages:[{body:{keys:[key]},attempts:1,ack(){actions.push('ack')},retry(delay){actions.push(delay.delaySeconds)}}]},f.env,{});
+  assert.deepEqual(calls,['GET']);
+  assert.deepEqual(actions,[120]);
+  assert.equal(f.sql.prepare('SELECT reason FROM grade_failures').get().reason,'DEKANAT_MAINTENANCE');
+  assert.equal(await f.store().get(cache),original);
+});
