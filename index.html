@@ -9596,6 +9596,8 @@ function renderSubjectCard(s, idx = 0) {
 
     const absencesCount = s.absencesCount ?? (s.grades || []).filter(g => g.isAbsence || g.value === 'Н' || g.value === 'н' || String(g.value).toUpperCase() === 'Н').length;
     const absenceBadgeHtml = absencesCount > 0 ? `<span class="subject-absence-badge" title="${absencesCount} ${pluralizeAbsences(absencesCount)} (Н)">🚫 ${absencesCount} Н</span>` : '';
+    // Older caches inherited the parent subject's teacher for coursework.
+    const teacher = /^курсова\s+робота(?:$|[\s(:-])/iu.test(s.subject) ? s.supervisor : s.teacher;
     const creditsText = s.credits ? ` · 🎓 ${escapeHtml(String(s.credits))} кр. ЄКТС` : '';
 
     // Scholarship & Exam Target Calculator Pills
@@ -9659,7 +9661,7 @@ function renderSubjectCard(s, idx = 0) {
             <div class="subject-grade-header">
                 <div class="subject-grade-info">
                     <div class="subject-grade-title">${escapeHtml(s.subject)}</div>
-                    ${(s.teacher || creditsText) ? `<div class="subject-grade-teacher">${s.teacher ? `👨‍🏫 ${escapeHtml(s.teacher)}` : ''}${creditsText}</div>` : ''}
+                    ${(teacher || creditsText) ? `<div class="subject-grade-teacher">${teacher ? `👨‍🏫 ${escapeHtml(teacher)}` : ''}${creditsText}</div>` : ''}
                 </div>
                 <div class="subject-grade-score-wrap">
                     ${absenceBadgeHtml}

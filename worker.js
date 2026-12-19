@@ -1868,10 +1868,15 @@ function planKey(name) {
     .replace(/[\s'’ʼ‘\x60‐‑–—.-]+/gu, '');
 }
 
+function isCoursework(subject) {
+  return /^курсова\s+робота(?:$|[\s(:-])/iu.test(subject);
+}
+
 function currentPlan(data, term = studyTerm()) {
   const plan = data?.studyPlan;
   return plan?.year === term.year && plan.semester === term.semester &&
     plan.checkedAt > 0 && Array.isArray(plan.subjects) && plan.subjects.length &&
+    (plan.version === 3 || !plan.subjects.some(s => isCoursework(s.subject))) &&
     data.subjects?.length === plan.subjects.length &&
     plan.subjects.every((row, i) => row.subject === data.subjects[i]?.subject) ? plan : null;
 }
@@ -1910,7 +1915,11 @@ function parseStudyPlan(html, term) {
     if (!key || keys.has(key)) return;
     keys.add(key);
     const credits = Number(String(row.credits).replace(',', '.'));
-    subjects.push({ subject: row.subject, teacher: row.teacher || '—',
+    // Only the coursework row itself can identify a supervisor.
+    const coursework = isCoursework(row.subject);
+    const supervisor = coursework && /[\p{L}]/u.test(row.teacher || '') ? row.teacher.trim() : '';
+    subjects.push({ subject: row.subject, teacher: coursework ? supervisor : row.teacher || '—',
+      ...(coursework ? { supervisor } : {}),
       credits: credits > 0 && credits <= 30 ? credits : null });
   };
   let index = 0;
@@ -1924,11 +1933,10 @@ function parseStudyPlan(html, term) {
   if (!completed || !rows.length || !subjects.length) return null;
   for (const elective of electives.slice(index)) add(elective);
   // The journal uses a separate generic entry. The parent already carries its ECTS.
-  const courses = rows.filter(row => row.coursework);
-  if (courses.length && !subjects.some(s => /^курсова\s+робота(?:$|[\s(:-])/iu.test(s.subject))) {
-    add({ subject: 'Курсова робота', teacher: courses.length === 1 ? courses[0].teacher : null });
+  if (rows.some(row => row.coursework) && !subjects.some(s => isCoursework(s.subject))) {
+    add({ subject: 'Курсова робота' });
   }
-  return { ...term, version: 2, checkedAt: Date.now(), subjects };
+  return { ...term, version: 3, checkedAt: Date.now(), subjects };
 }
 
 function parseCourseworkScore(html) {
@@ -2071,7 +2079,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
   const targetHlf = term.semester === 1 ? "0" : "1";
   const previousPlan = currentPlan(cachedData, term);
   let studyPlan = previousPlan;
-  if (previousPlan?.version !== 2 || options.refreshPlan || Date.now() - previousPlan.checkedAt >= 86400000) {
+  if (previousPlan?.version !== 3 || options.refreshPlan || Date.now() - previousPlan.checkedAt >= 86400000) {
     try {
       const allLinks = [...postHtml.matchAll(/<a\b[^>]*href=["\x27]([^"'\x27]+)["\x27][^>]*>([\s\S]*?)<\/a>/gi)];
       const planLink = allLinks.find(m => /індивідуальний\s*навчальний\s*план/i.test(m[2]));
@@ -2157,7 +2165,9 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
     }
     subjectMap.set(targetKey, {
       subject: targetKey,
-      teacher: teacher || existing.teacher || "—",
+      ...(isCoursework(targetKey)
+        ? { teacher: existing.supervisor, supervisor: existing.supervisor }
+        : { teacher: teacher || existing.teacher || "—" }),
       credits: existing.credits || null,
       total: total > 0 ? total : (existing.total || 0),
       ects: ects || existing.ects || "",
@@ -3204,6 +3214,7 @@ async function handleDekanatRoutes(request, env, ctx) {
     const dekanatToken = await signDekanatToken(sUid || 'local', user_name, env);
 
     // Never serve a legacy journal-derived list or a previous semester.
+    const previousDelivery = !body.user_pwd && cached?.pending?.length ? cached : null;
     if (!currentPlan(cached?.data)) cached = null;
     if (body.user_pwd && cached) {
       const stored = memoryDekanatCreds.get(sUid) ||
@@ -3258,7 +3269,7 @@ async function handleDekanatRoutes(request, env, ctx) {
       }
 
       if (userId) {
-        const result = await syncGradeNotifications(env, userId, cached, freshData, subreqCounter,
+        const result = await syncGradeNotifications(env, userId, cached || previousDelivery, freshData, subreqCounter,
           Array.isArray(clientKnownKeys) ? clientKnownKeys : []);
         if (result.pendingCount && result.added && env.GRADE_CHECKS) {
           // Manual refreshes need the same early retry as scheduled checks.
@@ -7750,13 +7761,14 @@ async function syncGradeNotifications(env, userId, cached, freshData, counter, c
 
   let deliveredAny = false;
   let changed = false;
-  const active = new Set(freshData.subjects.map(s => s.subject));
+  const active = new Map(freshData.subjects.map(s => [s.subject, s]));
   for (const [key, grade] of waiting) {
     if (known.has(key) || !active.has(grade.subject)) {
       waiting.delete(key);
       continue;
     }
     if (counter.count + 2 > GRADE_REQUEST_LIMIT) break;
+    if (isCoursework(grade.subject)) grade.teacher = active.get(grade.subject).supervisor || '';
     const result = await notifyTelegramNewGrade(env, userId, grade);
     counter.count += result.subrequestsUsed || 0;
     if (result.delivered || result.disabled || result.permanentFailure || result.alreadySent) {

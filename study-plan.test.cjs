@@ -164,3 +164,43 @@ test('coursework can use an unambiguous semester mark and never uses hours or du
   assert.equal(updated.subjects.at(-1).grades.length,1);
   assert.equal(api.parseCourseworkScore(api.summary + api.summary), null);
 });
+
+function renderCard(subject) {
+  const html = fs.readFileSync(__dirname + '/index.html','utf8');
+  const render = vm.runInNewContext(html.slice(html.indexOf('function renderSubjectCard('),
+    html.indexOf('function initGradesLegend(')) + 'renderSubjectCard',
+    {escapeHtml: String, DEKANAT_CATEGORIES_MAP: {}});
+  return render(subject);
+}
+
+test('coursework never inherits a lecturer from a parent, journal header or stale card', async () => {
+  const api = setup();
+  api.planHtml = withCoursework('КР').replace('КР</td><td></td><td></td><td>—',
+    'КР</td><td></td><td></td><td>Lecturer');
+  const parse = api.parseSubjectMarksHtml;
+  api.parseSubjectMarksHtml = (...args) => ({...parse(...args), teacher: 'Header'});
+  const data = await api.sync();
+  const course = data.subjects.at(-1);
+  assert.equal(data.studyPlan.subjects[1].teacher, 'Lecturer');
+  assert.equal(course.teacher, '');
+  assert.equal(course.total, 5);
+  assert.doesNotMatch(renderCard(course), /subject-grade-teacher|👨‍🏫/);
+  assert.match(renderCard(data.subjects[1]), /Header/);
+  delete course.supervisor;
+  course.teacher = 'Lecturer';
+  data.studyPlan.version = 2;
+  assert.doesNotMatch(renderCard(course), /Lecturer|👨‍🏫/);
+  assert.equal(api.currentPlan(data), null);
+  assert.equal((await api.sync(data)).subjects.at(-1).teacher, '');
+});
+
+test('only a supervisor named on the coursework row is shown', async () => {
+  const api = setup();
+  for (const name of ['Supervisor', '', '—']) {
+    api.planHtml = planHtml.replace(row('Разом:'),
+      row(9, 'Курсова робота', '', '', '', '', '', '', '', '', '', name) + row('Разом:'));
+    const course = (await api.sync()).subjects.at(-1);
+    if (name === 'Supervisor') assert.match(renderCard(course), /👨‍🏫 Supervisor/);
+    else assert.doesNotMatch(renderCard(course), /subject-grade-teacher|👨‍🏫/);
+  }
+});
