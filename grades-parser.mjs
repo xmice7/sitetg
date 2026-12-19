@@ -703,10 +703,11 @@ export function isCoursework(subject) {
 }
 
 // Parse the two sections independently. Electives are listed AFTER both semesters.
-export function parseStudyPlan(html, term) {
-  if (!html || /Access violation|Internal Application Error/i.test(html)) return null;
+export function parseStudyPlan(html, term, diagnostic = {}) {
+  const fail = reason => { diagnostic.planError = reason; return null; };
+  if (!html || /Access violation|Internal Application Error/i.test(html)) return fail(html ? 'PLAN_SERVER' : 'PLAN_EMPTY');
   const year = stripTags(html).match(/(\d{4})\s*[/–-]\s*(\d{4})\s*навчальн/i);
-  if (year && (+year[1] !== term.year || +year[2] !== term.year + 1)) return null;
+  if (year && (+year[1] !== term.year || +year[2] !== term.year + 1)) return fail('PLAN_YEAR');
   let section = 0, completed = false;
   const rows = [], electives = [];
   for (const row of html.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr\s*>/gi)) {
@@ -747,11 +748,12 @@ export function parseStudyPlan(html, term) {
   for (const row of rows) {
     if (/дисциплін[а-яіїєґ]*\s*вільного\s*вибору/i.test(row.subject)) {
       const elective = electives[index++];
-      if (!elective) return null;
+      if (!elective) return fail('PLAN_ELECTIVE');
       add({ ...elective, credits: elective.credits || row.credits });
     } else add(row);
   }
-  if (!completed || !rows.length || !subjects.length) return null;
+  if (!completed) return fail('PLAN_SECTION');
+  if (!rows.length || !subjects.length) return fail('PLAN_ROWS');
   for (const elective of electives.slice(index)) add(elective);
   // The journal uses a separate generic entry. The parent already carries its ECTS.
   if (rows.some(row => row.coursework) && !subjects.some(s => isCoursework(s.subject))) {

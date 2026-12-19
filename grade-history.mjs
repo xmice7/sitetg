@@ -87,7 +87,7 @@ async function getUserKnownGradeKeys(kv, userId) {
       const arr = JSON.parse(raw);
       if (Array.isArray(arr)) return new Set(arr);
     }
-  } catch {}
+  } catch (e) { if (kv.isStudentKey) throw e; }
   return new Set();
 }
 
@@ -96,7 +96,7 @@ async function saveUserKnownGradeKeys(kv, userId, keysSet) {
   try {
     const arr = Array.from(keysSet).slice(-600);
     await globalSafeKvPut(kv, `dekanat_known_grades:${userId}`, JSON.stringify(arr), { expirationTtl: 180 * 86400 });
-  } catch {}
+  } catch (e) { if (kv.isStudentKey) throw e; }
 }
 
 function findNewGrades(oldSubjects, newSubjects, knownKeysSet = null, maxAgeDays = 180) {

@@ -394,15 +394,18 @@ async function handleDekanatRoutes(request, env, ctx) {
       return json({ok:false,error:'AUTH_REQUIRED'},401);
 
     let cached = sUid ? memoryDekanatCache.get(sUid) : null;
-    if ((!cached || forceRefresh) && kv && userId && !checkKvBlocked()) {
+    if ((!cached || forceRefresh || kv?.isStudentKey) && kv && userId && (kv.isStudentKey || !checkKvBlocked())) {
       try {
         const rawCache = await globalSafeKvGet(kv, `dekanat_cache:${userId}`);
         if (rawCache) {
           const stored = JSON.parse(rawCache);
-          if (!cached || stored?.ts >= cached.ts) cached = stored;
+          if (kv.isStudentKey || !cached || stored?.ts >= cached.ts) cached = stored;
           if (cached && sUid) memoryDekanatCache.set(sUid, cached);
         }
-      } catch {}
+        else if (kv.isStudentKey) cached = null;
+      } catch {
+        if (kv.isStudentKey) return json({ok:false,error:'STORAGE_UNAVAILABLE'},503);
+      }
     }
 
     if (!user_name || !user_pwd) {
@@ -1042,21 +1045,21 @@ async function handleRequest(request, env, ctx) {
           return jsonRes({ ok: false, error: "Unauthorized" }, 401);
         }
 
-        if (memoryUserSyncCache.has(uid)) {
+        if (!kv?.isStudentKey && memoryUserSyncCache.has(uid)) {
           return jsonRes({ ok: true, data: memoryUserSyncCache.get(uid) });
         }
 
-        if (kv && !checkKvBlocked()) {
+        if (kv && (kv.isStudentKey || !checkKvBlocked())) {
           try {
             const raw = await globalSafeKvGet(kv, `user_sync:${uid}`);
             const parsed = raw ? JSON.parse(raw) : null;
             if (parsed) memoryUserSyncCache.set(uid, parsed);
             return jsonRes({ ok: true, data: parsed });
           } catch (e) {
-            return jsonRes({ ok: true, data: null });
+            return jsonRes({ ok: false, error:'STORAGE_UNAVAILABLE' },503);
           }
         }
-        return jsonRes({ ok: true, data: null });
+        return jsonRes({ ok: false, error:'STORAGE_UNAVAILABLE' },503);
       }
 
       if (request.method === "POST") {
@@ -1071,15 +1074,15 @@ async function handleRequest(request, env, ctx) {
         }
 
         try {
-          let prevObj = memoryUserSyncCache.get(uid);
-          if (!prevObj && kv && !checkKvBlocked()) {
+          let prevObj = kv?.isStudentKey ? null : memoryUserSyncCache.get(uid);
+          if (!prevObj && kv && (kv.isStudentKey || !checkKvBlocked())) {
             try {
               const rawPrev = await globalSafeKvGet(kv, `user_sync:${uid}`);
               if (rawPrev) {
                 prevObj = JSON.parse(rawPrev);
                 memoryUserSyncCache.set(uid, prevObj);
               }
-            } catch {}
+            } catch (e) { if (kv.isStudentKey) throw e; }
           }
           if (prevObj) {
             const { updatedAt: prevTs, ...prevRest } = prevObj;
@@ -1093,15 +1096,16 @@ async function handleRequest(request, env, ctx) {
             ...data,
             updatedAt: Date.now()
           };
-          memoryUserSyncCache.set(uid, payload);
+          if (!kv || (!kv.isStudentKey && checkKvBlocked())) throw Error('STORAGE_UNAVAILABLE');
 
-          if (kv && !checkKvBlocked()) {
+          if (kv && (kv.isStudentKey || !checkKvBlocked())) {
             await globalSafeKvPut(kv, `user_sync:${uid}`, JSON.stringify(payload), { expirationTtl: 15552000 });
           }
 
+          memoryUserSyncCache.set(uid, payload);
           return jsonRes({ ok: true, updatedAt: payload.updatedAt });
         } catch (e) {
-          return jsonRes({ ok: true, updatedAt: Date.now() });
+          return jsonRes({ ok:false, error:'SYNC_RETRY' },e.message==='D1_CONFLICT'?409:503);
         }
       }
 
@@ -1525,6 +1529,7 @@ async function consumeChecks(batch,env,ctx) {
       if (env.metrics) {
         env.metrics.checks += users.filter(u => !u.error && !u.partialFetch && !u.skipped).length;
         env.metrics.failures += users.filter(u => u.error || u.partialFetch).length;
+        await system.recordFailures(env.SYSTEM_DB,users,message.attempts).catch(()=>console.warn('[grades] diagnostic unavailable'));
         if (env.metrics.checks) env.metrics.lastCheck = Date.now();
         if (upstreamErrors.length || env.metrics.checks)
           await system.report(env.SYSTEM_DB,upstreamErrors.length > 0).catch(()=>console.warn('[system] health unavailable'));
@@ -1576,14 +1581,14 @@ async function dispatchGradeChecks(env, scheduledTime) {
   if (jobs.length) await env.GRADE_CHECKS.sendBatch(jobs);
 }
 
-// Keep undelivered grades outside the public grades data, in the same KV record.
+// Keep undelivered grades outside the public grades data in the same atomic snapshot.
 // A refresh can show a grade immediately without acknowledging Telegram delivery.
 async function syncGradeNotifications(env, userId, cached, freshData, counter, clientKeys = []) {
   const kv = env.PREFS_KV;
   const known = await getUserKnownGradeKeys(kv, userId);
   // A manual and scheduled fetch can finish in either order in the same isolate.
   const latest = memoryDekanatCache.get(String(userId));
-  if (cached && latest?.ts > cached.ts && currentPlan(latest.data)) cached = latest;
+  if (!kv?.isStudentKey && cached && latest?.ts > cached.ts && currentPlan(latest.data)) cached = latest;
   const previous = cached?.data?.subjects;
   const baseline = !Array.isArray(previous) && !known.size && !clientKeys.length;
   const waiting = new Map((cached?.pending || []).map(g => [g.gradeKey, g]));
@@ -1681,9 +1686,12 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
 
         const rawCreds = await kv.get(keyName);
         const dec = await decryptDekanatCreds(rawCreds, env);
-        if (!dec?.creds) continue;
+        if (!dec?.creds) {
+          userResults.push({error:rawCreds?'CREDENTIAL_DECODE':'MISSING_CREDENTIALS'});
+          continue;
+        }
         const { user_name, user_pwd } = dec.creds;
-        if (!user_name || !user_pwd) continue;
+        if (!user_name || !user_pwd) { userResults.push({error:'MISSING_CREDENTIALS'}); continue; }
 
         // Transparently upgrade legacy plaintext creds to AES-GCM encrypted storage
         if (!dec.wasEncrypted && !checkKvBlocked()) {
@@ -1702,13 +1710,19 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
         }
 
         let freshData;
+        const diagnostic = {};
         try {
           freshData = await fetchDekanatGrades(user_name, user_pwd, {
             cachedData: currentPlan(cached?.data) ? cached.data : null,
-            subreqCounter
+            subreqCounter, diagnostic
           });
         } catch (fetchErr) {
-          userResults.push({ userId, user_name, error: fetchErr.message });
+          const reason = fetchErr.message==='STUDY_PLAN_UNAVAILABLE' ? diagnostic.planError || fetchErr.message : fetchErr.message;
+          const known = system.failureCode({error:reason});
+          const category = ({TimeoutError:'TIMEOUT',AbortError:'TIMEOUT',TypeError:'TYPE',
+            ReferenceError:'REFERENCE',SyntaxError:'PARSE'})[fetchErr.name] || 'OTHER';
+          const error = known!=='OTHER' ? known : (diagnostic.stage || 'INIT')+'_'+category;
+          userResults.push({ userId, user_name, error });
           continue;
         }
 
@@ -1721,13 +1735,14 @@ async function runDekanatAutoCheck(env, ctx, options = {}) {
           hasNewGrades: sync.added > 0,
           deliveredAny: sync.deliveredAny,
           pendingCount: sync.pendingCount,
+          stage: diagnostic.failedStage || diagnostic.stage?.toLowerCase(),
           partialFetch: Boolean(freshData.partialFetch),
           totalAbsences: freshData.totalAbsences || 0,
           subjectsCount: (freshData.subjects || []).length
         });
 
       } catch (userErr) {
-        console.error(`[cron:dekanat] userId=${userId} error:`, userErr.message);
+        console.warn('[grades] check failed',system.failureCode({error:userErr.message}));
         userResults.push({ userId, error: userErr.message });
       }
     }

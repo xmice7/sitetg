@@ -53,6 +53,8 @@ function currentPlan(data, term = studyTerm()) {
 const GRADE_REQUEST_LIMIT = 46; // Four spare external requests on Workers Free.
 
 async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
+  const diagnostic = options.diagnostic || {};
+  diagnostic.stage='INIT';
   const cachedData = options?.cachedData || null;
   const subreqCounter = options.subreqCounter || { count: 0 };
   const countFetch = () => {
@@ -68,7 +70,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
     },
     signal: AbortSignal.timeout(7000)
   });
-  if (!initRes.ok) throw new Error("DEKANAT_UNAVAILABLE");
+  if (!initRes.ok) throw new Error('INIT_HTTP_'+initRes.status);
 
   let cookieJar = parseCookiesFromHeaders(initRes.headers);
 
@@ -92,6 +94,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
   });
 
   countFetch();
+  diagnostic.stage='LOGIN';
   let postRes = await fetch(actionUrl, {
     method: "POST",
     headers: {
@@ -119,6 +122,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
     currentUrl = loc.startsWith("http") ? loc : "https://dekanat.lnu.edu.ua/cgi-bin/" + loc.replace("./", "").replace(/&amp;/g, "&");
 
     countFetch();
+    diagnostic.stage='REDIRECT';
     postRes = await fetch(currentUrl, {
       headers: {
         "Referer": actionUrl,
@@ -131,6 +135,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
     cookieJar = parseCookiesFromHeaders(postRes.headers, cookieJar);
   }
 
+  if (!postRes.ok) throw new Error(diagnostic.stage+'_HTTP_'+postRes.status);
   const postBuf = await postRes.arrayBuffer();
   postHtml = win1251Decoder.decode(postBuf);
 
@@ -139,7 +144,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
   }
 
   if (/Access violation/i.test(postHtml) || /Internal Application Error/i.test(postHtml)) {
-    throw new Error("DEKANAT_SERVER_ERROR");
+    throw new Error(diagnostic.stage+'_SERVER');
   }
 
   const sesIdInUrl = (currentUrl.match(/sesID=([^&"'\x27]+)/i) || [])[1];
@@ -160,6 +165,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
   let grp = homeDossier.group || cachedData?.group || "";
   let curCourse = homeDossier.course || "";
 
+  diagnostic.stage='PLAN';
   const term = studyTerm();
   const targetHlf = term.semester === 1 ? "0" : "1";
   const previousPlan = currentPlan(cachedData, term);
@@ -185,13 +191,19 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
       });
       if (pRes.ok) {
         const pBuf = await pRes.arrayBuffer();
-        studyPlan = parseStudyPlan(win1251Decoder.decode(pBuf), term) || previousPlan;
-      }
-    } catch {
+        studyPlan = parseStudyPlan(win1251Decoder.decode(pBuf), term, diagnostic) || previousPlan;
+      } else diagnostic.planError = 'PLAN_HTTP_'+pRes.status;
+    } catch (err) {
+      diagnostic.planError = err.message==='SUBREQUEST_BUDGET' ? err.message
+        : err.message==='INVALID_PLAN_URL' ? 'PLAN_URL'
+        : ['TimeoutError','AbortError'].includes(err.name) ? 'PLAN_TIMEOUT' : 'PLAN_NETWORK';
       // Only the same student's verified plan for this term may be reused.
     }
   }
-  if (!studyPlan) throw new Error('STUDY_PLAN_UNAVAILABLE');
+  if (!studyPlan) {
+    if (!sesID && diagnostic.planError==='PLAN_SECTION') diagnostic.planError='PLAN_NO_SESSION';
+    throw new Error('STUDY_PLAN_UNAVAILABLE');
+  }
 
   const previous = new Map((previousPlan ? cachedData.subjects : []).map(s => [planKey(s.subject), s]));
   const subjectMap = new Map();
@@ -263,6 +275,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
 
   // 2. Fetch current semester disciplines and grades from n=7 (Поточна успішність)
   const n7Url = `https://dekanat.lnu.edu.ua/cgi-bin/classman.cgi?n=7${sesID ? '&sesID=' + sesID : ''}`;
+  diagnostic.stage='JOURNAL';
   let n7Html = "";
   try {
     countFetch();
@@ -312,6 +325,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
       }
     }
 
+    diagnostic.stage='SUBJECT';
     const optionsToFetch = allowed.filter(opt => opt.value !== preParsedValue);
 
     const n7PostUrl = `https://dekanat.lnu.edu.ua/cgi-bin/classman.cgi?sesID=${sesID}`;
@@ -358,6 +372,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
       const batchResults = await Promise.all(batchPromises);
       for (const item of batchResults) {
         if (!item || item.failed || !item.html) {
+          diagnostic.failedStage='subject';
           failedSubjectCount++;
           continue;
         }
@@ -368,6 +383,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
       }
     }
   } else {
+    diagnostic.failedStage='journal';
     failedSubjectCount++;
   }
 
@@ -376,6 +392,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
   if (course && n7Html && (!course.total || course.grades.some(g => g.fromSemester))) {
     try {
       countFetch();
+      diagnostic.stage='SUMMARY';
       const summary = await fetch(`${DEKANAT_CLASSMAN_URL}?n=6&typeView=4&action=20&idtype=0&sesID=${encodeURIComponent(sesID)}`, {
         redirect: "manual",
         headers: { Referer: n7Url, Cookie: jarToCookieHeader(cookieJar) },

@@ -17,6 +17,7 @@ function handleKvError(err, op, key) {
 }
 
 async function globalSafeKvPut(kv, key, val, opt) {
+  if (kv?.isStudentKey?.(key)) return kv.put(key, val, opt);
   if (!kv || checkKvBlocked()) return;
   try {
     await kv.put(key, val, opt);
@@ -26,6 +27,7 @@ async function globalSafeKvPut(kv, key, val, opt) {
 }
 
 async function globalSafeKvDelete(kv, key) {
+  if (kv?.isStudentKey?.(key)) return kv.delete(key);
   if (!kv || checkKvBlocked()) return;
   try {
     await kv.delete(key);
@@ -35,6 +37,7 @@ async function globalSafeKvDelete(kv, key) {
 }
 
 async function globalSafeKvGet(kv, key) {
+  if (kv?.isStudentKey?.(key)) return kv.get(key);
   if (!kv || checkKvBlocked()) return null;
   try {
     return await kv.get(key);

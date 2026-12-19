@@ -1,3 +1,4 @@
+import { studentStore } from './student-state.mjs';
 // Counts belong to a single invocation. Never persist student IDs or payloads here.
 const counters = ['http','cron','queued','consumed','retried','reads','writes','lists','checks','failures','sent','manual','fbRead','fbWrite','fbDelete'];
 const columns = [...counters, 'lastCron','lastCheck'];
@@ -20,6 +21,7 @@ function track(binding, methods, m) {
 }
 
 export async function measured(kind, env, ctx, run) {
+  if (!env.SYSTEM_DB && env.STUDENT_STORAGE === 'd1') throw Error('D1_CONFIG');
   if (!env.SYSTEM_DB) return run(env);
   const now = Date.now();
   const m = Object.fromEntries(columns.map(k=>[k,0]));
@@ -31,6 +33,7 @@ export async function measured(kind, env, ctx, run) {
     PREFS_KV: track(env.PREFS_KV,{get:'reads',put:'writes',list:'lists'},m),
     GRADE_CHECKS: track(env.GRADE_CHECKS,{send:'queued',sendBatch:'queued'},m)
   });
+  if (env.STUDENT_STORAGE === 'd1') scoped.PREFS_KV = studentStore(env.SYSTEM_DB, scoped.PREFS_KV);
   try { return await run(scoped); }
   finally {
     const save = env.SYSTEM_DB.prepare(upsert).bind(Math.floor(now/3600000),...columns.map(k=>m[k]))
@@ -67,6 +70,10 @@ export async function maintenance(env, now) {
   if (!db) return;
   if (Math.floor(now/60000)%10 === 0) {
     await db.prepare('DELETE FROM login_challenge WHERE expires<=?').bind(now).run();
+    if (env.STUDENT_STORAGE === 'd1' && Math.floor(now/60000)%1440 === 0) {
+      await db.prepare('UPDATE student_state SET payload=NULL, expires_at=NULL, revision=revision+1 WHERE expires_at<=?').bind(Math.floor(now/1000)).run();
+    }
+    await db.prepare('DELETE FROM grade_failures WHERE hour<?').bind(Math.floor(now/3600000)-24*31).run();
     await db.prepare('DELETE FROM usage_hour WHERE hour<?').bind(Math.floor(now/3600000)-24*31).run();
   }
   if (!env.WEBHOOK_SECRET || !env.BOT_TOKEN) return;
@@ -98,4 +105,29 @@ export async function maintenance(env, now) {
     throw Error('Webhook configuration failed');
   }
   await db.prepare('UPDATE health SET webhook=? WHERE id=1').bind(version).run();
+}
+
+// Never persist identifiers, upstream HTML, session parameters or exception text.
+export function failureCode(user) {
+  if (user.partialFetch) return 'PARTIAL_'+(user.stage==='summary'?'SUMMARY':user.stage==='journal'?'JOURNAL':'SUBJECT');
+  const error = user.error;
+  if (['AUTH_INVALID_CREDENTIALS','STUDY_PLAN_UNAVAILABLE','SUBREQUEST_BUDGET','DEKANAT_UNAVAILABLE',
+       'DEKANAT_SERVER_ERROR','PLAN_NO_SESSION','PLAN_SECTION','PLAN_EMPTY','PLAN_ELECTIVE',
+       'PLAN_URL','PLAN_ROWS','PLAN_YEAR','MISSING_CREDENTIALS','CREDENTIAL_DECODE','D1_CONFLICT'].includes(error)) return error;
+  if (/^(LOGIN|INIT|REDIRECT|PLAN|JOURNAL|SUBJECT|SUMMARY)_(HTTP_[1-5]\d\d|TIMEOUT|NETWORK|SERVER|PARSE|TYPE|REFERENCE|OTHER)$/.test(error)) return error;
+  return 'OTHER';
+}
+
+export async function recordFailures(db,users,attempt) {
+  const counts=new Map();
+  for (const user of users) {
+    if (!user.error && !user.partialFetch) continue;
+    const reason=failureCode(user);
+    counts.set(reason,(counts.get(reason)||0)+1);
+  }
+  for (const [reason,n] of counts) {
+    await db.prepare(`INSERT INTO grade_failures(hour,reason,attempt,hits) VALUES(?,?,?,?)
+      ON CONFLICT(hour,reason,attempt) DO UPDATE SET hits=hits+excluded.hits`)
+      .bind(Math.floor(Date.now()/3600000),reason,attempt>1?2:1,n).run();
+  }
 }

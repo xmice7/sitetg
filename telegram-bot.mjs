@@ -860,11 +860,11 @@ async function handleTelegramUpdate(request, env, ctx, { syncGradeNotifications,
 
       if (creds && creds.user_name && creds.user_pwd) {
         const mem = memoryDekanatCache.get(String(userId));
-        if (!force && currentPlan(mem?.data) && (Date.now() - (mem.ts || 0) < 15 * 60 * 1000)) {
+        if (!KV?.isStudentKey && !force && currentPlan(mem?.data) && (Date.now() - (mem.ts || 0) < 15 * 60 * 1000)) {
           gradesData = mem.data;
         }
 
-        if (!gradesData && KV && !checkKvBlocked()) {
+        if (!gradesData && KV && (KV.isStudentKey || !checkKvBlocked())) {
           try {
             rawCache = await KV.get(cacheKey);
             if (rawCache) {
@@ -874,12 +874,12 @@ async function handleTelegramUpdate(request, env, ctx, { syncGradeNotifications,
                 memoryDekanatCache.set(String(userId), c);
               }
             }
-          } catch {}
+          } catch (err) { if (KV.isStudentKey) throw err; }
         }
 
         if (!gradesData) {
           try {
-            const previous = rawCache ? JSON.parse(rawCache) : mem;
+            const previous = rawCache ? JSON.parse(rawCache) : (KV?.isStudentKey ? null : mem);
             const subreqCounter = { count: 0 };
             gradesData = await fetchDekanatGrades(creds.user_name, creds.user_pwd, {
               subreqCounter, cachedData: previous?.data, refreshPlan: force
