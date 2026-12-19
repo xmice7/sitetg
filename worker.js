@@ -2809,6 +2809,200 @@ async function handleRequest(request, env, ctx) {
       if (!env.SYSTEM_DB) return json({error:'Monitoring unavailable'},503);
       return json(await system.snapshot(env.SYSTEM_DB));
     }
+    if (url.pathname === '/api/admin/journal') {
+      if (request.method !== 'GET') return json({ ok: false, error: 'Method not allowed' }, 405);
+      if (!await verifyAdminAccess({}, request, env)) return json({ ok: false, error: 'Unauthorized' }, 403);
+
+      const kv = env.PREFS_KV;
+      const targetUid = url.searchParams.get('userId');
+      const forceRefresh = url.searchParams.get('refresh') === '1';
+
+      if (!targetUid) {
+        const keys = await getDekanatCredsKeyList(kv, forceRefresh);
+        const connectedIds = [...new Set(
+          (keys || [])
+            .map(k => String(k || '').replace(/^dekanat_creds:/, ''))
+            .filter(id => /^\d+$/.test(id))
+        )];
+
+        const dirMap = new Map();
+        try {
+          const docs = adminUsers.directory(await fetchAllFirestoreUsers(getFirestoreApiKey(env)));
+          for (const doc of docs) {
+            const f = doc.fields || {};
+            const docId = String(f.id?.stringValue || (doc.name ? doc.name.split('/').pop() : '')).trim();
+            if (!docId) continue;
+            const firstName = (f.first_name?.stringValue || '').trim();
+            const lastName = (f.last_name?.stringValue || '').trim();
+            const username = (f.username?.stringValue || '').replace(/^@/, '').trim();
+            const name = (f.name?.stringValue || f.full_name?.stringValue || [firstName, lastName].filter(Boolean).join(' ')).trim();
+            dirMap.set(docId, {
+              id: docId,
+              name,
+              username,
+              photo_url: f.photo_url?.stringValue || '',
+              group: f.group?.stringValue || '',
+              last_seen: parseInt(f.last_seen?.integerValue || f.last_seen?.doubleValue || '0', 10) || 0
+            });
+          }
+        } catch {}
+
+        const cacheMap = new Map();
+        const missingNameIds = [];
+        const otherUncachedIds = [];
+        for (const uid of connectedIds) {
+          const mem = memoryDekanatCache.get(uid);
+          if (mem?.data) {
+            cacheMap.set(uid, mem);
+          } else {
+            const dir = dirMap.get(uid);
+            if (!dir?.name) missingNameIds.push(uid);
+            else otherUncachedIds.push(uid);
+          }
+        }
+
+        const MAX_LIST_KV_READS = 20;
+        if (kv && !checkKvBlocked()) {
+          const toRead = [...missingNameIds, ...otherUncachedIds].slice(0, MAX_LIST_KV_READS);
+          for (const uid of toRead) {
+            if (checkKvBlocked()) break;
+            try {
+              const raw = await globalSafeKvGet(kv, `dekanat_cache:${uid}`);
+              if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === 'object') {
+                  cacheMap.set(uid, parsed);
+                  memoryDekanatCache.set(uid, parsed);
+                }
+              }
+            } catch {}
+          }
+        }
+
+        const users = connectedIds.map(uid => {
+          const dir = dirMap.get(uid);
+          const cached = cacheMap.get(uid);
+          const studentName = String(cached?.data?.studentName || '').trim();
+          const dirName = String(dir?.name || '').trim();
+          return {
+            userId: uid,
+            studentName,
+            name: dirName || studentName,
+            username: dir?.username || '',
+            photo_url: dir?.photo_url || '',
+            group: cached?.data?.group || dir?.group || '',
+            average: cached?.data?.weightedAverage || cached?.data?.average || null,
+            totalAbsences: typeof cached?.data?.totalAbsences === 'number' ? cached.data.totalAbsences : null,
+            subjectsCount: Array.isArray(cached?.data?.subjects) ? cached.data.subjects.length : null,
+            lastSync: cached?.ts || 0
+          };
+        });
+
+        users.sort((a, b) => {
+          const aLabel = (a.studentName || a.name || a.username || '').trim();
+          const bLabel = (b.studentName || b.name || b.username || '').trim();
+          if (Boolean(aLabel) !== Boolean(bLabel)) return aLabel ? -1 : 1;
+          if (aLabel && bLabel) return aLabel.localeCompare(bLabel, 'uk');
+          return a.userId.localeCompare(b.userId);
+        });
+
+        return json({ ok: true, users, total: users.length });
+      }
+
+      if (!/^\d+$/.test(targetUid)) {
+        return json({ ok: false, error: 'Invalid userId' }, 400);
+      }
+
+      let cached = memoryDekanatCache.get(targetUid) || null;
+      if ((!cached || forceRefresh) && kv && !checkKvBlocked()) {
+        try {
+          const rawCache = await globalSafeKvGet(kv, `dekanat_cache:${targetUid}`);
+          if (rawCache) {
+            const stored = JSON.parse(rawCache);
+            if (!cached || (stored?.ts || 0) >= (cached?.ts || 0)) cached = stored;
+            if (cached?.data) memoryDekanatCache.set(targetUid, cached);
+          }
+        } catch {}
+      }
+
+      if (!forceRefresh && cached?.data && currentPlan(cached.data) && cached.data.absencesVersion === 2) {
+        return json({
+          ok: true,
+          userId: targetUid,
+          data: cached.data,
+          cached: true,
+          lastSync: cached.ts || 0
+        });
+      }
+
+      let creds = memoryDekanatCreds.get(targetUid) || null;
+      if (!creds && kv && !checkKvBlocked()) {
+        try {
+          const rawCreds = await globalSafeKvGet(kv, `dekanat_creds:${targetUid}`);
+          const dec = await decryptDekanatCreds(rawCreds, env);
+          if (dec?.creds?.user_name && dec?.creds?.user_pwd) {
+            creds = dec.creds;
+            memoryDekanatCreds.set(targetUid, creds);
+          }
+        } catch {}
+      }
+
+      if (!creds?.user_name || !creds?.user_pwd) {
+        if (cached?.data) {
+          return json({
+            ok: true,
+            userId: targetUid,
+            data: cached.data,
+            cached: true,
+            offline: true,
+            lastSync: cached.ts || 0
+          });
+        }
+        return json({ ok: false, error: 'USER_NOT_CONNECTED' }, 404);
+      }
+
+      try {
+        // Read-only admin inspection: never overwrite dekanat_cache or dekanat_known_grades in KV.
+        const freshData = await fetchDekanatGrades(creds.user_name, creds.user_pwd, {
+          subreqCounter: { count: 0 },
+          cachedData: currentPlan(cached?.data) ? cached.data : null,
+          refreshPlan: forceRefresh
+        });
+        return json({
+          ok: true,
+          userId: targetUid,
+          data: freshData,
+          cached: false,
+          lastSync: Date.now()
+        });
+      } catch (err) {
+        if (err.message === 'AUTH_INVALID_CREDENTIALS') {
+          if (cached?.data) {
+            return json({
+              ok: true,
+              userId: targetUid,
+              data: cached.data,
+              cached: true,
+              offline: true,
+              staleAuth: true,
+              lastSync: cached.ts || 0
+            });
+          }
+          return json({ ok: false, error: 'AUTH_INVALID_CREDENTIALS' }, 401);
+        }
+        if (cached?.data) {
+          return json({
+            ok: true,
+            userId: targetUid,
+            data: cached.data,
+            cached: true,
+            offline: true,
+            lastSync: cached.ts || 0
+          });
+        }
+        return json({ ok: false, error: 'Сервер Деканату ЛНУ тимчасово недоступний.' }, 502);
+      }
+    }
     const scheduleResponse = await handleScheduleRoutes(request, env, ctx);
     if (scheduleResponse) return scheduleResponse;
 

@@ -314,6 +314,18 @@
                     </div>
                     <div><h3>Мої бали</h3><div id="grades-card-sub" class="grades-card-sub">Журнал успішності Деканату ЛНУ</div></div>
                 </div>
+                <div class="useful-card admin-journal-card" id="open-admin-journal" style="display:none;">
+                    <div class="useful-icon admin-journal-icon">
+                        <svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+                    </div>
+                    <div>
+                        <div class="admin-journal-card-head">
+                            <h3>Журнал студентів</h3>
+                            <span class="admin-badge admin-journal-badge">Admin</span>
+                        </div>
+                        <p>Поточні бали підключених користувачів</p>
+                    </div>
+                </div>
                 <a href="https://dekanat.lnu.edu.ua" target="_blank" class="useful-card">
                     <div class="useful-icon"><svg viewBox="0 0 24 24"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect><path d="M9 14h6"></path><path d="M9 18h6"></path><path d="M12 10v.01"></path></svg></div>
                     <div><h3>Мій «Деканат»</h3><p>Оцінки, документи та важливі оповіщення</p></div>
@@ -1007,6 +1019,219 @@
                 <div class="grades-spinner-large"></div>
                 <div style="margin-top:14px;font-weight:600;font-size:14px;color:var(--text-main);">Завантаження журналу з Деканату...</div>
                 <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">Підключення до dekanat.lnu.edu.ua</div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="modal-overlay" id="admin-journal-modal" style="z-index:9100;">
+    <div class="modal-content grades-modal-content" style="max-width:540px;display:flex;flex-direction:column;">
+        <div class="modal-header">
+            <div style="display:flex;align-items:center;gap:10px;">
+                <span style="font-size:24px;">👥</span>
+                <div>
+                    <div class="admin-journal-card-head">
+                        <h2 style="margin:0;font-size:17px;font-weight:700;line-height:1.2;">Журнал студентів</h2>
+                        <span class="admin-badge admin-journal-badge">Admin</span>
+                    </div>
+                    <span style="font-size:11px;color:var(--text-muted);font-weight:500;">Поточні бали підключених користувачів</span>
+                </div>
+            </div>
+            <button class="close-btn" id="close-admin-journal">×</button>
+        </div>
+        <div class="modal-body grades-modal-body" style="overflow-y:auto;padding:16px 18px 24px;flex:1;">
+            <div class="admin-journal-picker-card">
+                <div class="admin-journal-picker-top">
+                    <span class="admin-journal-count-pill" id="admin-journal-count">0 підключено</span>
+                    <div class="admin-journal-picker-actions">
+                        <button type="button" class="grades-tool-chip" id="admin-journal-toggle-list" aria-expanded="true">Сховати</button>
+                        <button type="button" class="admin-journal-icon-btn" id="admin-journal-reload-users" title="Оновити список користувачів" aria-label="Оновити список користувачів">
+                            <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="grades-search-wrap admin-journal-search">
+                    <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    <input type="search" id="admin-journal-user-search" placeholder="Пошук студента, @username, групи чи ID..." autocomplete="off" />
+                    <button type="button" id="admin-journal-user-search-clear" style="display:none;" title="Очистити">✕</button>
+                </div>
+
+                <div class="admin-journal-select-row">
+                    <button type="button" class="admin-journal-nav-btn" id="admin-journal-prev-user" title="Попередній користувач" aria-label="Попередній користувач" disabled>‹</button>
+                    <select class="admin-input admin-journal-select" id="admin-journal-user-select" aria-label="Оберіть користувача">
+                        <option value="">— Оберіть користувача —</option>
+                    </select>
+                    <button type="button" class="admin-journal-nav-btn" id="admin-journal-next-user" title="Наступний користувач" aria-label="Наступний користувач" disabled>›</button>
+                </div>
+
+                <div class="admin-journal-user-list" id="admin-journal-user-list"></div>
+            </div>
+
+            <div id="admin-journal-error" class="grades-error-banner" style="display:none;"></div>
+
+            <div id="admin-journal-empty" class="admin-journal-empty">
+                <div style="font-size:32px;margin-bottom:8px;">📋</div>
+                <div style="font-weight:700;font-size:14px;color:var(--text-main);">Оберіть студента</div>
+                <div style="font-size:12.5px;color:var(--text-muted);margin-top:4px;">Виберіть підключеного користувача зі списку вище, щоб переглянути його поточні бали та дати.</div>
+            </div>
+
+            <div id="admin-journal-loading" style="display:none;text-align:center;padding:40px 20px;">
+                <div class="grades-spinner-large"></div>
+                <div style="margin-top:14px;font-weight:600;font-size:14px;color:var(--text-main);">Завантаження журналу студента...</div>
+                <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">Перевірка даних Деканату ЛНУ</div>
+            </div>
+
+            <div id="admin-journal-dashboard" style="display:none;">
+                <div class="grades-summary-card">
+                    <div class="grades-summary-top">
+                        <div class="grades-student-meta">
+                            <div class="grades-avatar-badge" id="admin-journal-student-avatar">🎓</div>
+                            <div class="grades-student-meta-info">
+                                <div class="grades-student-name" id="admin-journal-student-name">Студент</div>
+                                <div class="admin-journal-tg-meta" id="admin-journal-tg-meta"></div>
+                                <div class="grades-student-badges">
+                                    <span class="grades-student-group" id="admin-journal-student-group">Група</span>
+                                    <span class="grades-payment-pill" id="admin-journal-payment-pill" style="display:none;"></span>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="grades-header-actions">
+                            <button type="button" class="grades-refresh-btn" id="admin-journal-refresh" title="Оновити бали студента">
+                                <svg viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+                                <span>Оновити</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="grades-stats-row">
+                        <div class="grades-stat-box">
+                            <span class="grades-stat-val" id="admin-journal-stat-gpa">0.0</span>
+                            <span class="grades-stat-label">Середній бал</span>
+                        </div>
+                        <div class="grades-stat-box">
+                            <span class="grades-stat-val" id="admin-journal-stat-count">0</span>
+                            <span class="grades-stat-label">Предметів</span>
+                        </div>
+                        <div class="grades-stat-box">
+                            <span class="grades-stat-val" id="admin-journal-stat-absences">0</span>
+                            <span class="grades-stat-label">Пропусків (Н)</span>
+                        </div>
+                        <div class="grades-stat-box">
+                            <span class="grades-stat-val stat-text-val" id="admin-journal-stat-sync">—</span>
+                            <span class="grades-stat-label">Оновлено</span>
+                        </div>
+                    </div>
+
+                    <div id="admin-journal-offline-banner" class="grades-offline-notice" style="display:none;">
+                        🛡️ Відображається збережена копія журналу (Деканат тимчасово не відповідає).
+                    </div>
+                </div>
+
+                <div class="grades-search-wrap" id="admin-journal-search-wrap">
+                    <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                    <input type="search" id="admin-journal-search-input" placeholder="Пошук дисципліни чи викладача..." autocomplete="off" />
+                    <button type="button" id="admin-journal-search-clear" style="display:none;" title="Очистити">✕</button>
+                </div>
+
+                <div class="grades-tools-row">
+                    <button type="button" class="grades-tool-chip" id="admin-journal-legend-btn">
+                        <span>ℹ️ Умовні позначення</span>
+                    </button>
+                    <button type="button" class="grades-tool-chip" id="admin-journal-expand-all">
+                        📂 Розгорнути всі
+                    </button>
+                    <span class="admin-journal-sync-exact" id="admin-journal-sync-exact" style="display:none;"></span>
+                </div>
+
+                <div class="grades-absences-card" id="admin-journal-absences-card" style="display:none;">
+                    <div class="grades-absences-header">
+                        <div class="grades-absences-title-wrap">
+                            <div class="grades-absences-icon">🚫</div>
+                            <div>
+                                <div class="grades-absences-title">Графік пропусків (Н-ок)</div>
+                                <div class="grades-absences-subtitle" id="admin-journal-absences-summary">0 пропусків за семестр</div>
+                            </div>
+                        </div>
+                        <div class="grades-absences-period-tabs">
+                            <button type="button" class="absences-tab-btn active" data-period="month" id="admin-journal-absences-month">По місяцях</button>
+                            <button type="button" class="absences-tab-btn" data-period="week" id="admin-journal-absences-week">По тижнях</button>
+                        </div>
+                    </div>
+                    <div class="grades-absences-chart-wrap" id="admin-journal-absences-chart-wrap">
+                        <canvas id="admin-journal-absences-canvas" height="145"></canvas>
+                    </div>
+                    <div class="grades-absences-empty" id="admin-journal-absences-empty" style="display:none;">
+                        <div class="grades-absences-empty-icon">🎉</div>
+                        <div>Жодного пропуску не зафіксовано! Чудова відвідуваність.</div>
+                    </div>
+                </div>
+
+                <div class="grades-subjects-wrap" id="admin-journal-subjects-list"></div>
+
+                <div class="grades-dossier-card" id="admin-journal-dossier-card" style="display:none;">
+                    <div class="grades-dossier-header" id="admin-journal-dossier-toggle">
+                        <div class="grades-dossier-title-wrap">
+                            <div class="grades-dossier-crest">🏛️</div>
+                            <div>
+                                <div class="grades-dossier-uni" id="admin-journal-dossier-uni">Львівський національний університет імені Івана Франка</div>
+                                <div class="grades-dossier-faculty" id="admin-journal-dossier-faculty">—</div>
+                            </div>
+                        </div>
+                        <div class="grades-dossier-expand-icon">
+                            <svg class="dossier-chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+                        </div>
+                    </div>
+
+                    <div class="grades-dossier-body">
+                        <div class="grades-specialty-banner">
+                            <div class="grades-specialty-code">Спеціальність</div>
+                            <div class="grades-specialty-name" id="admin-journal-dossier-specialty">—</div>
+                        </div>
+
+                        <div class="grades-dossier-grid">
+                            <div class="grades-dossier-item">
+                                <span class="dossier-item-label">Курс</span>
+                                <span class="dossier-item-val" id="admin-journal-dossier-course">—</span>
+                            </div>
+                            <div class="grades-dossier-item">
+                                <span class="dossier-item-label">Ступінь</span>
+                                <span class="dossier-item-val" id="admin-journal-dossier-degree">—</span>
+                            </div>
+                            <div class="grades-dossier-item">
+                                <span class="dossier-item-label">Форма навчання</span>
+                                <span class="dossier-item-val" id="admin-journal-dossier-study-form">—</span>
+                            </div>
+                            <div class="grades-dossier-item">
+                                <span class="dossier-item-label">Оплата</span>
+                                <span class="dossier-item-val dossier-highlight" id="admin-journal-dossier-payment">—</span>
+                            </div>
+                            <div class="grades-dossier-item">
+                                <span class="dossier-item-label">Термін навчання</span>
+                                <span class="dossier-item-val" id="admin-journal-dossier-term">—</span>
+                            </div>
+                            <div class="grades-dossier-item">
+                                <span class="dossier-item-label">Наказ про зарахування</span>
+                                <span class="dossier-item-val" id="admin-journal-dossier-order">—</span>
+                            </div>
+                            <div class="grades-dossier-item" style="grid-column: span 2;">
+                                <span class="dossier-item-label">Дата закінчення навчання</span>
+                                <span class="dossier-item-val dossier-grad-date" id="admin-journal-dossier-grad-date">—</span>
+                            </div>
+                        </div>
+
+                        <div class="grades-timeline-box">
+                            <div class="grades-timeline-track">
+                                <div class="grades-timeline-bar" id="admin-journal-dossier-timeline-bar" style="width: 0%;"></div>
+                            </div>
+                            <div class="grades-timeline-labels">
+                                <span id="admin-journal-dossier-start-year">Вступ: —</span>
+                                <span id="admin-journal-dossier-progress-text">Прогрес: —</span>
+                                <span id="admin-journal-dossier-end-year">Випуск: —</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
@@ -1931,6 +2156,13 @@ function requestSystemStats(password) {
     return fetch(getDekanatWorkerUrl()+'/api/admin/system', {
         cache:'no-store',
         headers:getClientAuthHeaders(password ? {'X-Admin-Password':password} : {})
+    });
+}
+function requestAdminJournal(query = '') {
+    const suffix = query ? (query.startsWith('?') ? query : '?' + query) : '';
+    return fetch(getDekanatWorkerUrl() + '/api/admin/journal' + suffix, {
+        cache: 'no-store',
+        headers: getClientAuthHeaders(adminPassword ? { 'X-Admin-Password': adminPassword } : {})
     });
 }
 
@@ -3213,6 +3445,7 @@ function init() {
             const t = e.currentTarget;
             t.classList.add('active');
             document.getElementById(`page-${t.dataset.page}`).classList.add('active');
+            if (window.updateAdminUiVisibility) window.updateAdminUiVisibility();
         });
     });
 
@@ -4837,6 +5070,7 @@ function initAdminPanel() {
             const res = await requestSystemStats(val).catch(()=>null);
             if(res?.ok){
                 adminPassword = val;
+                if (window.updateAdminUiVisibility) window.updateAdminUiVisibility();
                 document.body.removeChild(promptOverlay);
                 openAdminPanel();
             }
@@ -4857,10 +5091,16 @@ function initAdminPanel() {
         });
     }
     function updateAdminBtnVisibility() {
+        const visible = isUserAdmin();
         if (directRow) {
-            directRow.style.display = isUserAdmin() ? 'block' : 'none';
+            directRow.style.display = visible ? 'block' : 'none';
+        }
+        const adminJournalCard = document.getElementById('open-admin-journal');
+        if (adminJournalCard) {
+            adminJournalCard.style.display = visible ? 'flex' : 'none';
         }
     }
+    window.updateAdminUiVisibility = updateAdminBtnVisibility;
     updateAdminBtnVisibility();
     if (els.settingsBtn) {
         els.settingsBtn.addEventListener('click', updateAdminBtnVisibility);
@@ -6735,6 +6975,162 @@ function showGlobalToast(message, icon = '✓', duration = 3000, theme = 'succes
 }
 window.showGlobalToast = showGlobalToast;
 
+function getStudentInitials(fullName) {
+    if (!fullName || fullName === "Студент") return "🎓";
+    const parts = fullName.trim().split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+        return (parts[0][0] + parts[1][0]).toUpperCase();
+    }
+    if (parts.length === 1 && parts[0].length >= 1) {
+        return parts[0].slice(0, 2).toUpperCase();
+    }
+    return "🎓";
+}
+
+function enrichStudentDossier(rawDossier, rawGroup, studentName) {
+    const d = Object.assign({}, rawDossier || {});
+    const grp = (d.group || rawGroup || "").trim();
+
+    if (!d.group && grp) d.group = grp;
+
+    if (!d.university || d.university === '—') {
+        d.university = 'Львівський національний університет імені Івана Франка';
+    }
+
+    if (!d.course && grp) {
+        const cm = grp.match(/[А-ЯІЇЄҐA-Z]+-?(\d)/i);
+        if (cm) d.course = parseInt(cm[1], 10);
+    }
+
+    if (!d.faculty || d.faculty === '—') {
+        if (/^ФЕ/i.test(grp)) d.faculty = 'Факультет електроніки та комп`ютерних технологій';
+        else if (/^ПМ/i.test(grp)) d.faculty = 'Факультет прикладної математики та інформатики';
+        else if (/^МЕ|^ЕК/i.test(grp)) d.faculty = 'Економічний факультет';
+        else if (/^ЮР/i.test(grp)) d.faculty = 'Юридичний факультет';
+        else if (/^ФІЛ|^ФЛ/i.test(grp)) d.faculty = 'Філологічний факультет';
+        else if (/^ІСТ/i.test(grp)) d.faculty = 'Історичний факультет';
+        else if (/^ХЕМ/i.test(grp)) d.faculty = 'Хімічний факультет';
+        else if (/^ФІЗ|^АСТ/i.test(grp)) d.faculty = 'Фізичний факультет';
+        else if (/^БІО/i.test(grp)) d.faculty = 'Біологічний факультет';
+        else if (/^ГЕО/i.test(grp)) d.faculty = 'Географічний факультет';
+        else if (/^МВ/i.test(grp)) d.faculty = 'Факультет міжнародних відносин';
+        else if (/^ЖУР/i.test(grp)) d.faculty = 'Факультет журналістики';
+    }
+
+    if (!d.specialty || d.specialty === '—') {
+        if (/^ФЕП/i.test(grp)) d.specialty = '"Інженерія програмного забезпечення"';
+        else if (/^ФЕІ/i.test(grp)) d.specialty = '"Інформаційні системи та технології"';
+        else if (/^ФЕС/i.test(grp)) d.specialty = '"Комп`ютерні науки"';
+        else if (/^ФЕБ/i.test(grp)) d.specialty = '"Кібербезпека"';
+        else if (/^ФЕЕ/i.test(grp)) d.specialty = '"Електроніка"';
+        else if (/^ФЕМ/i.test(grp)) d.specialty = '"Телекомунікації та радіотехніка"';
+        else if (/^ПМІ/i.test(grp)) d.specialty = '"Інформатика"';
+        else if (/^ПМА/i.test(grp)) d.specialty = '"Прикладна математика"';
+        else if (/^ПМС/i.test(grp)) d.specialty = '"Системний аналіз"';
+    }
+
+    if ((!d.degree || d.degree === '—') && d.course) {
+        d.degree = (d.course >= 5 || /м$/i.test(grp)) ? 'магістр' : 'бакалавр';
+    }
+
+    if ((!d.studyForm || d.studyForm === '—') && grp) {
+        d.studyForm = /з$/i.test(grp) ? 'Заочна' : 'Денна';
+    }
+
+    if ((!d.studyTerm || d.studyTerm === '—') && d.degree) {
+        d.studyTerm = d.degree.toLowerCase().includes('магістр') ? '1 р. 4 міс.' : '3 р. 10 міс.';
+    }
+
+    return d;
+}
+
+function calculateAcademicProgress(dossier, groupName) {
+    const grp = (groupName || (dossier && dossier.group) || "").trim();
+
+    let courseNum = (dossier && dossier.course) || null;
+    if (!courseNum && grp) {
+        const courseMatch = grp.match(/[А-ЯІЇЄҐA-Z]+-?(\d)/i);
+        if (courseMatch) {
+            const c = parseInt(courseMatch[1], 10);
+            if (c >= 1 && c <= 6) courseNum = c;
+        }
+    }
+
+    let termYears = 4;
+    if (dossier && dossier.studyTerm) {
+        const m = dossier.studyTerm.match(/(\d+(?:\.\d+)?)/);
+        if (m) termYears = Math.round(parseFloat(m[1]));
+    } else if (dossier && dossier.degree && dossier.degree.toLowerCase().includes("магістр")) {
+        termYears = 2;
+    }
+
+    let startYear = null;
+    let endYear = null;
+
+    if (dossier && dossier.enrollmentOrder) {
+        const m = dossier.enrollmentOrder.match(/\b(20\d\d)\b/);
+        if (m) startYear = parseInt(m[1], 10);
+    }
+    if (dossier && dossier.graduationDate) {
+        const m = dossier.graduationDate.match(/\b(20\d\d)\b/);
+        if (m) endYear = parseInt(m[1], 10);
+    }
+
+    if (startYear && !endYear) {
+        endYear = startYear + termYears;
+    } else if (!startYear && endYear) {
+        startYear = endYear - termYears;
+    }
+
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    const currentMonth = now.getMonth() + 1;
+    const academicYear = currentMonth >= 9 ? currentYear : (currentYear - 1);
+
+    if (!startYear && courseNum) {
+        startYear = academicYear - (courseNum - 1);
+        endYear = startYear + termYears;
+    }
+
+    if (!courseNum) {
+        if (startYear) {
+            courseNum = (academicYear - startYear) + 1;
+            if (courseNum < 1) courseNum = 1;
+            if (courseNum > termYears) courseNum = termYears;
+        } else {
+            courseNum = null;
+        }
+    }
+
+    let progressPercent = 0;
+    if (courseNum && termYears) {
+        const c = Math.max(1, Math.min(courseNum, termYears));
+        const day = now.getDate();
+
+        let elapsedMonthsInYear = 0;
+        if (currentMonth >= 9) {
+            elapsedMonthsInYear = (currentMonth - 9) + (day / 30);
+        } else if (currentMonth <= 6) {
+            elapsedMonthsInYear = (currentMonth + 3) + (day / 30);
+        } else {
+            elapsedMonthsInYear = 10;
+        }
+        elapsedMonthsInYear = Math.max(0, Math.min(10, elapsedMonthsInYear));
+        const currentYearFraction = elapsedMonthsInYear / 10;
+
+        const totalYearsCompleted = (c - 1) + currentYearFraction;
+        progressPercent = Math.min(100, Math.max(1, Math.round((totalYearsCompleted / termYears) * 100)));
+    }
+
+    return {
+        courseText: courseNum ? `${courseNum}-й курс` : '—',
+        startYearText: startYear ? `Вступ: ${startYear}` : 'Вступ: —',
+        endYearText: endYear ? `Випуск: ${endYear}` : 'Випуск: —',
+        progressPercent,
+        progressText: progressPercent ? `Прогрес: ${progressPercent}%` : 'Прогрес: —'
+    };
+}
+
 function initDekanatGrades() {
     const openCard = document.getElementById('open-grades');
     const modal = document.getElementById('grades-modal');
@@ -6862,168 +7258,6 @@ function initDekanatGrades() {
         }
 
         return name;
-    }
-
-    function getStudentInitials(fullName) {
-        if (!fullName || fullName === "Студент") return "🎓";
-        const parts = fullName.trim().split(/\s+/).filter(Boolean);
-        if (parts.length >= 2) {
-            return (parts[0][0] + parts[1][0]).toUpperCase();
-        }
-        if (parts.length === 1 && parts[0].length >= 1) {
-            return parts[0].slice(0, 2).toUpperCase();
-        }
-        return "🎓";
-    }
-
-    function enrichStudentDossier(rawDossier, rawGroup, studentName) {
-        const d = Object.assign({}, rawDossier || {});
-        const grp = (d.group || rawGroup || (typeof state !== 'undefined' && state && state.groupName) || "").trim();
-
-        if (!d.group && grp) d.group = grp;
-
-        if (!d.university || d.university === '—') {
-            d.university = 'Львівський національний університет імені Івана Франка';
-        }
-
-        if (!d.course && grp) {
-            const cm = grp.match(/[А-ЯІЇЄҐA-Z]+-?(\d)/i);
-            if (cm) d.course = parseInt(cm[1], 10);
-        }
-
-        if (!d.faculty || d.faculty === '—') {
-            if (/^ФЕ/i.test(grp)) d.faculty = 'Факультет електроніки та комп`ютерних технологій';
-            else if (/^ПМ/i.test(grp)) d.faculty = 'Факультет прикладної математики та інформатики';
-            else if (/^МЕ|^ЕК/i.test(grp)) d.faculty = 'Економічний факультет';
-            else if (/^ЮР/i.test(grp)) d.faculty = 'Юридичний факультет';
-            else if (/^ФІЛ|^ФЛ/i.test(grp)) d.faculty = 'Філологічний факультет';
-            else if (/^ІСТ/i.test(grp)) d.faculty = 'Історичний факультет';
-            else if (/^ХЕМ/i.test(grp)) d.faculty = 'Хімічний факультет';
-            else if (/^ФІЗ|^АСТ/i.test(grp)) d.faculty = 'Фізичний факультет';
-            else if (/^БІО/i.test(grp)) d.faculty = 'Біологічний факультет';
-            else if (/^ГЕО/i.test(grp)) d.faculty = 'Географічний факультет';
-            else if (/^МВ/i.test(grp)) d.faculty = 'Факультет міжнародних відносин';
-            else if (/^ЖУР/i.test(grp)) d.faculty = 'Факультет журналістики';
-        }
-
-        if (!d.specialty || d.specialty === '—') {
-            if (/^ФЕП/i.test(grp)) d.specialty = '"Інженерія програмного забезпечення"';
-            else if (/^ФЕІ/i.test(grp)) d.specialty = '"Інформаційні системи та технології"';
-            else if (/^ФЕС/i.test(grp)) d.specialty = '"Комп`ютерні науки"';
-            else if (/^ФЕБ/i.test(grp)) d.specialty = '"Кібербезпека"';
-            else if (/^ФЕЕ/i.test(grp)) d.specialty = '"Електроніка"';
-            else if (/^ФЕМ/i.test(grp)) d.specialty = '"Телекомунікації та радіотехніка"';
-            else if (/^ПМІ/i.test(grp)) d.specialty = '"Інформатика"';
-            else if (/^ПМА/i.test(grp)) d.specialty = '"Прикладна математика"';
-            else if (/^ПМС/i.test(grp)) d.specialty = '"Системний аналіз"';
-        }
-
-        if ((!d.degree || d.degree === '—') && d.course) {
-            d.degree = (d.course >= 5 || /м$/i.test(grp)) ? 'магістр' : 'бакалавр';
-        }
-
-        if ((!d.studyForm || d.studyForm === '—') && grp) {
-            d.studyForm = /з$/i.test(grp) ? 'Заочна' : 'Денна';
-        }
-
-        if ((!d.studyTerm || d.studyTerm === '—') && d.degree) {
-            d.studyTerm = d.degree.toLowerCase().includes('магістр') ? '1 р. 4 міс.' : '3 р. 10 міс.';
-        }
-
-        return d;
-    }
-
-    function calculateAcademicProgress(dossier, groupName) {
-        const grp = (groupName || (dossier && dossier.group) || "").trim();
-        
-        // Course: determined by the first digit after letters/hyphen (e.g., ФЕП-23с -> 2, ФПМ-11 -> 1, ФЕІ-32 -> 3)
-        let courseNum = (dossier && dossier.course) || null;
-        if (!courseNum && grp) {
-            const courseMatch = grp.match(/[А-ЯІЇЄҐA-Z]+-?(\d)/i);
-            if (courseMatch) {
-                const c = parseInt(courseMatch[1], 10);
-                if (c >= 1 && c <= 6) courseNum = c;
-            }
-        }
-
-        let termYears = 4;
-        if (dossier && dossier.studyTerm) {
-            const m = dossier.studyTerm.match(/(\d+(?:\.\d+)?)/);
-            if (m) termYears = Math.round(parseFloat(m[1]));
-        } else if (dossier && dossier.degree && dossier.degree.toLowerCase().includes("магістр")) {
-            termYears = 2;
-        }
-
-        let startYear = null;
-        let endYear = null;
-
-        if (dossier && dossier.enrollmentOrder) {
-            const m = dossier.enrollmentOrder.match(/\b(20\d\d)\b/);
-            if (m) startYear = parseInt(m[1], 10);
-        }
-        if (dossier && dossier.graduationDate) {
-            const m = dossier.graduationDate.match(/\b(20\d\d)\b/);
-            if (m) endYear = parseInt(m[1], 10);
-        }
-
-        if (startYear && !endYear) {
-            endYear = startYear + termYears;
-        } else if (!startYear && endYear) {
-            startYear = endYear - termYears;
-        }
-
-        const now = new Date();
-        const currentYear = now.getFullYear();
-        const currentMonth = now.getMonth() + 1;
-        const academicYear = currentMonth >= 9 ? currentYear : (currentYear - 1);
-
-        if (!startYear && courseNum) {
-            startYear = academicYear - (courseNum - 1);
-            endYear = startYear + termYears;
-        }
-
-        if (!courseNum) {
-            if (startYear) {
-                courseNum = (academicYear - startYear) + 1;
-                if (courseNum < 1) courseNum = 1;
-                if (courseNum > termYears) courseNum = termYears;
-            } else {
-                courseNum = null;
-            }
-        }
-
-        // Academic Progress taking into account that the academic year begins on Sept 1:
-        // Completed prior full academic years = courseNum - 1.
-        // In current academic year (Sept 1 to June 30, ~10 study months):
-        // September (month 9) has just started, so progress in year 2 is ~5% of year 2.
-        // Total degree progress: (1 year + 0.05 year) / 4 years = ~26%, not 50%!
-        let progressPercent = 0;
-        if (courseNum && termYears) {
-            const c = Math.max(1, Math.min(courseNum, termYears));
-            const day = now.getDate();
-
-            let elapsedMonthsInYear = 0;
-            if (currentMonth >= 9) { // Sept..Dec (semester 1)
-                elapsedMonthsInYear = (currentMonth - 9) + (day / 30);
-            } else if (currentMonth <= 6) { // Jan..Jun (semester 2)
-                elapsedMonthsInYear = (currentMonth + 3) + (day / 30);
-            } else { // Jul, Aug (summer break after year completed)
-                elapsedMonthsInYear = 10;
-            }
-            elapsedMonthsInYear = Math.max(0, Math.min(10, elapsedMonthsInYear));
-            const currentYearFraction = elapsedMonthsInYear / 10;
-
-            const totalYearsCompleted = (c - 1) + currentYearFraction;
-            progressPercent = Math.min(100, Math.max(1, Math.round((totalYearsCompleted / termYears) * 100)));
-        }
-
-        return {
-            courseText: courseNum ? `${courseNum}-й курс` : '—',
-            startYearText: startYear ? `Вступ: ${startYear}` : 'Вступ: —',
-            endYearText: endYear ? `Випуск: ${endYear}` : 'Випуск: —',
-            progressPercent,
-            progressText: progressPercent ? `Прогрес: ${progressPercent}%` : 'Прогрес: —'
-        };
     }
 
     function filterSubjects(query) {
@@ -8009,7 +8243,79 @@ function initDekanatGrades() {
     }
 }
 
-document.addEventListener('DOMContentLoaded', () => { initAdminPanel(); loadAdminData(); initDekanatGrades(); if (window.LinesBg) window.LinesBg.init(); });
+function initAdminJournalEntry() {
+    const openCard = document.getElementById('open-admin-journal');
+    const modal = document.getElementById('admin-journal-modal');
+    const closeBtn = document.getElementById('close-admin-journal');
+    const legendModal = document.getElementById('grades-legend-modal');
+    if (!openCard || !modal) return;
+
+    let controllerPromise = null;
+    const ensureController = () => {
+        if (!controllerPromise) {
+            controllerPromise = import('./admin-journal.js').then(m => m.createAdminJournalController(modal, {
+                requestAdminJournal,
+                renderSubjectCard,
+                computeAbsencesAnalytics,
+                formatRelativeSyncTime,
+                pluralizeAbsences,
+                getStudentInitials,
+                enrichStudentDossier,
+                calculateAcademicProgress,
+                escapeHtml,
+                haptic,
+                ensureChartJs: () => window.ensureChartJs(),
+                showGlobalToast,
+                openLegend: () => {
+                    if (legendModal) legendModal.classList.add('active');
+                },
+                isUserAdmin
+            })).catch(err => {
+                controllerPromise = null;
+                throw err;
+            });
+        }
+        return controllerPromise;
+    };
+
+    const closeModal = () => {
+        modal.classList.remove('active');
+        document.body.style.overflow = '';
+    };
+
+    openCard.addEventListener('click', () => {
+        if (!isUserAdmin()) return;
+        haptic('impact');
+        try {
+            if (window.Telegram && window.Telegram.WebApp) {
+                window.Telegram.WebApp.expand();
+                if (window.Telegram.WebApp.disableVerticalSwipes) {
+                    window.Telegram.WebApp.disableVerticalSwipes();
+                }
+            }
+        } catch(e) {}
+        requestAnimationFrame(() => {
+            modal.classList.add('active');
+            document.body.style.overflow = 'hidden';
+        });
+        ensureController()
+            .then(ctrl => ctrl.open())
+            .catch(() => {
+                const errEl = document.getElementById('admin-journal-error');
+                if (errEl) {
+                    errEl.textContent = 'Не вдалося завантажити модуль журналу.';
+                    errEl.style.display = 'block';
+                }
+            });
+    });
+
+    if (closeBtn) closeBtn.addEventListener('click', closeModal);
+    modal.addEventListener('click', e => {
+        if (e.target === modal) closeModal();
+    });
+}
+
+document.addEventListener('DOMContentLoaded', () => { initAdminPanel(); loadAdminData(); initDekanatGrades(); initAdminJournalEntry(); if (window.LinesBg) window.LinesBg.init(); });
 document.addEventListener('DOMContentLoaded', init);
 document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGroupPicker(); });
 
@@ -8350,6 +8656,7 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
                 if (user.id) storage.set('admin_authed_id', String(user.id));
                 const directRow = document.getElementById('admin-settings-row');
                 if (directRow) directRow.style.display = 'block';
+                if (window.updateAdminUiVisibility) window.updateAdminUiVisibility();
             }
         }
 
@@ -8379,6 +8686,7 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
                 storage.set('admin_authed_id', String(tgUser.id));
                 const directRow = document.getElementById('admin-settings-row');
                 if (directRow) directRow.style.display = 'block';
+                if (window.updateAdminUiVisibility) window.updateAdminUiVisibility();
             }
             
             if (window.waitForFirebase) await window.waitForFirebase(1200);
@@ -8465,6 +8773,7 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
                 if (data.id) storage.set('admin_authed_id', String(data.id));
                 const directRow = document.getElementById('admin-settings-row');
                 if (directRow) directRow.style.display = 'block';
+                if (window.updateAdminUiVisibility) window.updateAdminUiVisibility();
             }
 
             
@@ -8969,6 +9278,7 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
                     storage.set('admin_authed_id', String(userData.id));
                     const directRow = document.getElementById('admin-settings-row');
                     if (directRow) directRow.style.display = 'block';
+                    if (window.updateAdminUiVisibility) window.updateAdminUiVisibility();
                 } catch(e) {}
             }
             if (tgWA.initData && !prevTok) {
@@ -9020,6 +9330,7 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
                         storage.set('admin_authed_id', String(userData.id));
                         const directRow = document.getElementById('admin-settings-row');
                         if (directRow) directRow.style.display = 'block';
+                        if (window.updateAdminUiVisibility) window.updateAdminUiVisibility();
                     } catch(e) {}
                 }
                 if (typeof window.renderProfileBar === 'function') window.renderProfileBar();
@@ -9175,6 +9486,7 @@ document.addEventListener('DOMContentLoaded', () => { initWelcomeModal(); initGr
                         if (data.id) storage.set('admin_authed_id', String(data.id));
                         const directRow = document.getElementById('admin-settings-row');
                         if (directRow) directRow.style.display = 'block';
+                        if (window.updateAdminUiVisibility) window.updateAdminUiVisibility();
                     }
                     closeSheet();
                     showSuccessBanner(data.first_name || 'Студент');

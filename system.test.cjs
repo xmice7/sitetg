@@ -29,7 +29,7 @@ function fixture() {
 
 test('private routes require authentication before accessing data',async()=>{
   const {call}=fixture();
-  for (const path of ['/api/admin/system','/dekanat/settings?userId=42','/user-sync?uid=42','/push/list']) {
+  for (const path of ['/api/admin/system','/api/admin/journal','/api/admin/journal?userId=13','/dekanat/settings?userId=42','/user-sync?uid=42','/push/list']) {
     assert.ok([401,403].includes((await call(path)).status),path);
   }
   for(const path of ['/dekanat/login-check','/dekanat/grades','/dekanat/logout','/dekanat/settings',
@@ -51,6 +51,8 @@ test('one-time login confirmation is bound to one browser and one owner',async()
   assert.equal((await call('/auth-code',{code,proof})).status,404);
   const auth={Authorization:'Bearer '+session.sessionToken};
   assert.equal((await call('/api/admin/system',null,auth)).status,403);
+  assert.equal((await call('/api/admin/journal',null,auth)).status,403);
+  assert.equal((await call('/api/admin/journal?userId=13',null,auth)).status,403);
   assert.equal((await call('/dekanat/settings?userId=13',null,auth)).status,200);
   assert.equal((await call('/dekanat/settings?userId=42',null,auth)).status,401);
   assert.equal((await call('/push/test',{userId:42},auth)).status,401);
@@ -86,7 +88,7 @@ test('service worker never caches private API responses or admin data',async()=>
   const handlers={};
   const self={addEventListener:(event,handler)=>{handlers[event]=handler}};
   vm.runInNewContext(fs.readFileSync('sw.js','utf8'),{self,URL});
-  for(const path of ['/auth','/user-sync','/api/admin/system','/push/list','/dekanat/settings']) {
+  for(const path of ['/auth','/user-sync','/api/admin/system','/api/admin/journal','/push/list','/dekanat/settings']) {
     let intercepted=false;
     handlers.fetch({request:new Request('https://example.workers.dev'+path),respondWith:()=>{intercepted=true}});
     assert.equal(intercepted,false);
@@ -96,7 +98,7 @@ test('service worker never caches private API responses or admin data',async()=>
 test('all inline scripts compile and required PWA assets exist',()=>{
   const html=fs.readFileSync('index.html','utf8');
   for (const m of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) new vm.Script(m[1]);
-  for(const file of ['app.css','firebase-client.js','admin-system.js','script.js','manifest.json','icon-192.png']) {
+  for(const file of ['app.css','firebase-client.js','admin-system.js','admin-journal.js','script.js','manifest.json','icon-192.png']) {
     assert.ok(fs.existsSync(file));
     assert.ok(fs.readFileSync('sw.js','utf8').includes(file));
   }
@@ -184,4 +186,80 @@ test('installed app serves the shell and CSS offline without storing a login URL
   assert.match(await open('app.css','no-cors'),/system-stats/);
   assert.match(await open('?tg_token=mock','navigate'),/app.css/);
   assert.ok(![...items.keys()].some(url=>url.includes('tg_token')));
+});
+
+test('admin journal lists connected users safely and returns cached grades with dates', async () => {
+  const { db, env, call } = fixture();
+  const { formatExactKyivTime } = await import('./admin-journal.js');
+  const token = await login.link(db, { id: 42 });
+  const session = await (await call('/auth?token=' + token)).json();
+  const auth = { Authorization: 'Bearer ' + session.sessionToken };
+
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/Kyiv', year: 'numeric', month: 'numeric', day: 'numeric'
+  }).formatToParts(new Date());
+  const part = type => Number(parts.find(p => p.type === type).value);
+  const month = part('month');
+  const year = part('year') - (month < 9 ? 1 : 0);
+  const semester = month >= 9 || month === 1 || (month === 2 && part('day') < 8) ? 1 : 2;
+  const now = Date.now();
+  const sampleJournal = {
+    studentName: 'Тестовий Студент',
+    group: 'ФЕП-21',
+    average: '88.5',
+    totalAbsences: 1,
+    absencesVersion: 2,
+    studyPlan: { year, semester, checkedAt: now, subjects: [{ subject: 'Алгоритми' }] },
+    subjects: [{
+      subject: 'Алгоритми',
+      teacher: 'доц. Іваненко',
+      total: 88.5,
+      absencesCount: 1,
+      grades: [
+        { category: 'Лаб', date: '10.12', value: 15 },
+        { category: 'Лек', date: '12.12', value: 'Н', isAbsence: true }
+      ]
+    }]
+  };
+
+  const kvStore = new Map([
+    ['dekanat_creds_index', JSON.stringify({ ts: now, keys: ['dekanat_creds:90013'] })],
+    ['dekanat_creds:90013', JSON.stringify({ user_name: 'secret_surname', user_pwd: 'secret_password' })],
+    ['dekanat_cache:90013', JSON.stringify({ ts: now, data: sampleJournal })]
+  ]);
+  env.PREFS_KV = {
+    get: async k => kvStore.get(k) || null,
+    put: async (k, v) => kvStore.set(k, v),
+    list: async () => ({ keys: [{ name: 'dekanat_creds:90013' }], list_complete: true })
+  };
+
+  const listRes = await call('/api/admin/journal?refresh=1', null, auth);
+  assert.equal(listRes.status, 200);
+  const listJson = await listRes.json();
+  assert.equal(listJson.ok, true);
+  assert.equal(listJson.users.length, 1);
+  assert.equal(listJson.users[0].userId, '90013');
+  assert.equal(listJson.users[0].studentName, 'Тестовий Студент');
+  assert.equal(listJson.users[0].group, 'ФЕП-21');
+  assert.equal(listJson.users[0].average, '88.5');
+  assert.equal(listJson.users[0].totalAbsences, 1);
+  assert.equal(listJson.users[0].lastSync, now);
+  const serializedList = JSON.stringify(listJson);
+  assert.ok(!serializedList.includes('secret_password'));
+  assert.ok(!serializedList.includes('secret_surname'));
+
+  const userRes = await call('/api/admin/journal?userId=90013', null, auth);
+  assert.equal(userRes.status, 200);
+  const userJson = await userRes.json();
+  assert.equal(userJson.ok, true);
+  assert.equal(userJson.data.average, '88.5');
+  assert.equal(userJson.data.totalAbsences, 1);
+  assert.equal(userJson.data.subjects[0].grades[0].value, 15);
+  assert.equal(userJson.data.subjects[0].grades[0].date, '10.12');
+  assert.equal(userJson.lastSync, now);
+
+  assert.equal((await call('/api/admin/journal?userId=abc', null, auth)).status, 400);
+  assert.equal((await call('/api/admin/journal?userId=999999', null, auth)).status, 404);
+  assert.equal(formatExactKyivTime(0), '');
+  assert.match(formatExactKyivTime(Date.parse('2026-12-19T00:30:00Z')), /^19\.12 02:30$/);
 });

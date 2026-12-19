@@ -2987,3 +2987,288 @@ input[type=range].hue-slider::-moz-range-thumb {
     padding: 4px 9px;
     border-radius: 8px;
 }
+
+/* Admin Student Journal */
+.admin-journal-card {
+    border-color: rgba(99, 102, 241, 0.35);
+    background: linear-gradient(135deg, rgba(99, 102, 241, 0.09), rgba(16, 185, 129, 0.06));
+}
+.admin-journal-card:hover {
+    border-color: rgba(99, 102, 241, 0.65);
+}
+.admin-journal-icon {
+    background: linear-gradient(135deg, #6366f1, #4f46e5);
+    color: #fff;
+}
+.admin-journal-icon svg {
+    stroke: #fff;
+    fill: none;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+.admin-journal-card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.admin-journal-badge {
+    font-size: 10px;
+    padding: 2px 7px;
+    line-height: 1.4;
+}
+
+.admin-journal-picker-card {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 18px;
+    padding: 14px;
+    margin-bottom: 14px;
+    box-shadow: var(--shadow);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.admin-journal-picker-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.admin-journal-count-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--primary);
+    background: rgba(59, 130, 246, 0.12);
+    border: 1px solid rgba(59, 130, 246, 0.25);
+    border-radius: 999px;
+    padding: 4px 10px;
+}
+.admin-journal-picker-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.admin-journal-icon-btn {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--bg-body);
+    color: var(--text-main);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: border-color 0.2s, transform 0.15s, color 0.2s;
+    flex-shrink: 0;
+}
+.admin-journal-icon-btn:hover {
+    border-color: var(--primary);
+    color: var(--primary);
+}
+.admin-journal-icon-btn:active {
+    transform: scale(0.94);
+}
+.admin-journal-icon-btn svg {
+    width: 16px;
+    height: 16px;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 2.2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+.admin-journal-icon-btn.spinning svg {
+    animation: spin 0.9s linear infinite;
+}
+
+.admin-journal-search {
+    margin-bottom: 0;
+}
+.admin-journal-select-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.admin-journal-select {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: 10px 12px;
+    font-size: 13.5px;
+    font-weight: 600;
+    border-radius: 12px;
+}
+.admin-journal-nav-btn {
+    width: 38px;
+    height: 38px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--bg-body);
+    color: var(--text-main);
+    font-size: 20px;
+    font-weight: 700;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+    transition: border-color 0.2s, background 0.2s, transform 0.15s;
+}
+.admin-journal-nav-btn:hover:not(:disabled) {
+    border-color: var(--primary);
+    color: var(--primary);
+}
+.admin-journal-nav-btn:active:not(:disabled) {
+    transform: scale(0.94);
+}
+.admin-journal-nav-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+}
+
+.admin-journal-user-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 250px;
+    overflow-y: auto;
+    padding-right: 2px;
+    -webkit-overflow-scrolling: touch;
+}
+.admin-journal-user-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    text-align: left;
+    padding: 9px 10px;
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    background: var(--bg-body);
+    color: var(--text-main);
+    cursor: pointer;
+    font-family: inherit;
+    transition: border-color 0.18s, background 0.18s, transform 0.12s;
+}
+.admin-journal-user-item:hover {
+    border-color: var(--primary);
+}
+.admin-journal-user-item:active {
+    transform: scale(0.99);
+}
+.admin-journal-user-item.selected {
+    border-color: var(--primary);
+    background: rgba(59, 130, 246, 0.12);
+}
+.admin-journal-user-avatar {
+    width: 36px;
+    height: 36px;
+    border-radius: 11px;
+    background: linear-gradient(135deg, rgba(99, 102, 241, 0.22), rgba(16, 185, 129, 0.18));
+    color: var(--text-main);
+    font-weight: 800;
+    font-size: 13px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    overflow: hidden;
+}
+.admin-journal-user-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+.admin-journal-user-info {
+    flex: 1;
+    min-width: 0;
+}
+.admin-journal-user-name {
+    font-size: 13.5px;
+    font-weight: 700;
+    color: var(--text-main);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.admin-journal-user-meta {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    font-weight: 500;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    margin-top: 1px;
+}
+.admin-journal-user-right {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    flex-shrink: 0;
+}
+.admin-journal-user-score {
+    font-size: 12px;
+    font-weight: 800;
+    color: #10b981;
+    background: rgba(16, 185, 129, 0.14);
+    border-radius: 7px;
+    padding: 2px 7px;
+}
+.admin-journal-user-sync {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    font-weight: 600;
+}
+
+.admin-journal-tg-meta {
+    font-size: 11.5px;
+    color: var(--text-muted);
+    font-weight: 600;
+    margin-top: 1px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.admin-journal-sync-exact {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-muted);
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 6px 11px;
+}
+.admin-journal-empty {
+    text-align: center;
+    padding: 36px 20px;
+    background: var(--bg-card);
+    border: 1px dashed var(--border);
+    border-radius: 18px;
+}
+
+[data-theme="light"] .admin-journal-card {
+    background: linear-gradient(135deg, rgba(99, 102, 241, 0.08), rgba(16, 185, 129, 0.05));
+    border-color: rgba(99, 102, 241, 0.3);
+}
+[data-theme="light"] .admin-journal-user-item {
+    background: rgba(248, 250, 252, 0.9);
+}
+[data-theme="light"] .admin-journal-user-item.selected {
+    background: rgba(59, 130, 246, 0.1);
+}
+[data-theme="light"] .admin-journal-count-pill {
+    background: rgba(59, 130, 246, 0.1);
+    border-color: rgba(59, 130, 246, 0.22);
+}

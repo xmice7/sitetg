@@ -12,7 +12,7 @@
       ╚═════════╝               
 */
 
-const CACHE_NAME = 'fep-schedule-v21-styles';
+const CACHE_NAME = 'fep-schedule-v22-admin-journal';
 const OFFLINE_PAGE = './index.html';
 
 const PRECACHE_URLS = [
@@ -21,6 +21,7 @@ const PRECACHE_URLS = [
     './script.js',
     './app.css',
     './admin-system.js',
+    './admin-journal.js',
     './firebase-client.js',
     './logo-96.png',
     './icon-192.png',
