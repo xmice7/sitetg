@@ -25,7 +25,10 @@ export async function loadSystem(root, requestStats) {
             ['KV · читання / записи',d.reads.toLocaleString('uk-UA')+' / '+d.writes.toLocaleString('uk-UA')],
             ['KV · запити списків',d.lists],
             ['Черга · додано / отримано',d.queued+' / '+d.consumed],
-            ['Запити повтору',d.retried]
+            ['Запити повтору',d.retried],
+            ['Firestore · перевірка', d.firebase ? (d.firebase.ok?'Доступ є · ':'Помилка · ')+time(d.firebase.checked) : 'Очікуємо'],
+            ['Worker → Firestore · від 00:00 UTC', ''],
+            ['Читання / записи / видалення', [d.fbRead,d.fbWrite,d.fbDelete].map(n=>n??'—').join(' / ')]
         ];
         details.replaceChildren();
         for (const [label,value] of rows) {

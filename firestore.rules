@@ -1,0 +1,15 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Only single, public group documents. All writes and private reads use IAM.
+    match /{group}/{kind} {
+      allow get: if !(group in ['users','sup_messages'])
+        && kind in ['admin','lessonAnn','scheduleMods','announcement']
+        && (resource == null
+          || (kind == 'lessonAnn' && resource.data.keys().hasOnly(['items']))
+          || (kind == 'scheduleMods' && resource.data.keys().hasOnly(['mods']))
+          || (kind == 'announcement' && resource.data.keys().hasOnly(['topic','text','imageUrl','updatedAt','history']))
+          || (kind == 'admin' && resource.data.keys().hasOnly(['warningText','warningTitle','quicklinkName','quicklinkUrl','pinnedText','holidayMode','customLessons','deadlines'])));
+    }
+  }
+}

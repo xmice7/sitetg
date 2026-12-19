@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
-const source = fs.readFileSync(__dirname + '/worker.js', 'utf8').replace(/^import .*$/gm, '');
+const source = require('./worker-fixture.cjs');
 const row = (...values) => '<tr>' + values.map(v => '<td>' + v + '</td>').join('') + '</tr>';
 const first = ['Алгоритми і структури даних', 'Бази даних', 'Вища математика', 'Всесвіт кіно',
   'Іноземна мова', 'Основи національного спротиву', 'Патерни проектування', 'Функціональне програмування'];

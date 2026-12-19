@@ -12,7 +12,7 @@
       ╚═════════╝               
 */
 
-const CACHE_NAME = 'fep-schedule-v23-pwa-session';
+const CACHE_NAME = 'fep-schedule-v25-firestore-iam';
 const OFFLINE_PAGE = './index.html';
 
 const PRECACHE_URLS = [
@@ -20,6 +20,14 @@ const PRECACHE_URLS = [
     './manifest.json',
     './script.js',
     './app.css',
+    './ui/announcements.js',
+    './ui/schedule-data.js',
+    './ui/appearance.js',
+    './ui/schedule-tools.js',
+    './ui/schedule-view.js',
+    './ui/groups.js',
+    './ui/custom-lessons.js',
+    './ui/absences.js',
     './admin-system.js',
     './admin-journal.js',
     './firebase-client.js',

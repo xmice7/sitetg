@@ -155,7 +155,8 @@ test('admin stats renderer uses text nodes and clears counters on lost access',a
   const root={querySelector:key=>nodes[key]};
   const {db}=fixture();
   await loadSystem(root,async()=>Response.json(await system.snapshot(db)));
-  assert.equal(nodes.dl.items.length,24);
+  assert.equal(nodes.dl.items.length,30);
+  assert.ok(nodes.dl.items.some(node=>node.textContent?.startsWith('Firestore')));
   await loadSystem(root,async()=>new Response(null,{status:403}));
   assert.equal(nodes.dl.items.length,0);
   assert.equal(nodes.button.disabled,false);

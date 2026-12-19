@@ -1,5 +1,5 @@
 // Counts belong to a single invocation. Never persist student IDs or payloads here.
-const counters = ['http','cron','queued','consumed','retried','reads','writes','lists','checks','failures','sent','manual'];
+const counters = ['http','cron','queued','consumed','retried','reads','writes','lists','checks','failures','sent','manual','fbRead','fbWrite','fbDelete'];
 const columns = [...counters, 'lastCron','lastCheck'];
 const upsert = `INSERT INTO usage_hour(hour,${columns}) VALUES(?,${columns.map(()=>'?')})
   ON CONFLICT(hour) DO UPDATE SET ${counters.map(k=>k+'='+k+'+excluded.'+k)},

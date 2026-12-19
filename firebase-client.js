@@ -1,5 +1,5 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-        import { getFirestore, doc, getDoc, setDoc, deleteDoc, collection, getDocs } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+        import { getFirestore, doc, getDoc } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
         const firebaseConfig = {
             apiKey: "AIzaSyBH8JKNOBWTjxSIiHNVI8LiwK8u9sPyVTo",
             authDomain: "telegram-xmice.firebaseapp.com",
@@ -11,6 +11,19 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
         const app = initializeApp(firebaseConfig);
         const db  = getFirestore(app);
 
+        // Public group reads go straight to Firestore. Only the Worker can write.
+        async function content(group, kind, action, data, version, password) {
+            const params = new URLSearchParams({group,kind,action});
+            const read = action === 'read';
+            const headers = getClientAuthHeaders({'Content-Type':'application/json'});
+            if (password || adminPassword) headers['X-Admin-Password'] = password || adminPassword;
+            const res = await fetch(getDekanatWorkerUrl()+'/api/content?'+params, {
+                method:read?'GET':'POST', cache:'no-store', headers,
+                body:read?undefined:JSON.stringify({data,version})
+            });
+            if (!res.ok) throw Error('Content request failed '+res.status);
+            return res.json();
+        }
         window.fbGetAnnouncement = async (groupId='fep13') => {
             try { const snap = await getDoc(doc(db,groupId,"announcement")); return snap.exists()?snap.data():null; }
             catch(e) { console.error("Firebase read:",e); return null; }
@@ -20,51 +33,25 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
             catch(e) { console.error("Firebase admin read:",e); return {}; }
         };
         window.fbSetAdmin = async (groupId='fep13', data) => {
-            try { await setDoc(doc(db,groupId,"admin"),data); return true; }
+            try { await content(groupId,'admin','save',data); return true; }
             catch(e) { console.error("Firebase admin write:",e); return false; }
         };
-        window.fbIncrementView = async (groupId='fep13') => {
-            try {
-                const ref = doc(db,groupId,"stats");
-                const today = new Date().toISOString().slice(0,10);
-                const snap = await getDoc(ref);
-                const d = snap.exists()?snap.data():{total:0,todayDate:'',todayCount:0,history:{}};
-                const isToday = d.todayDate === today;
-                const newTodayCount = isToday?(d.todayCount||0)+1:1;
-                const history = d.history||{};
-                history[today] = newTodayCount;
-                const keys = Object.keys(history).sort();
-                if(keys.length>14) delete history[keys[0]];
-                await setDoc(ref,{ total:(d.total||0)+1, todayDate:today, todayCount:newTodayCount, history });
-            } catch(e) {}
-        };
-        window.fbGetStats = async (groupId='fep13') => {
-            try {
-                const snap = await getDoc(doc(db,groupId,"stats"));
-                if(!snap.exists()) return {total:0,todayCount:0,history:{}};
-                const d = snap.data();
-                const today = new Date().toISOString().slice(0,10);
-                return { total:d.total||0, todayCount:d.todayDate===today?d.todayCount||0:0, history:d.history||{} };
-            } catch(e) { return {total:0,todayCount:0,history:{}}; }
-        };
-        window.fbResetStats = async (groupId='fep13') => {
-            try { await setDoc(doc(db,groupId,"stats"),{total:0,todayDate:'',todayCount:0,history:{}}); return true; }
-            catch(e) { return false; }
-        };
+        window.fbIncrementView = (group='fep13') => content(group,'stats','view').catch(()=>null);
+        window.fbGetStats = (group='fep13') => content(group,'stats','read').catch(()=>({total:0,todayCount:0,history:{}}));
+        window.fbResetStats = (group='fep13') => content(group,'stats','reset').then(()=>true).catch(()=>false);
 
-        window.fbSetAnnouncement = async (groupId='fep13', topic, text, imageUrl) => {
+        window.fbSetAnnouncement = async (groupId='fep13', topic, text, imageUrl, password) => {
             try {
-                const docRef = doc(db,groupId,"announcement");
-                const snap = await getDoc(docRef);
+                const {data,version} = await content(groupId,'announcement','read',null,null,password);
                 let history = [];
-                if(snap.exists() && snap.data().history) {
-                    history = snap.data().history;
-                } else if (snap.exists() && (snap.data().text || snap.data().imageUrl || snap.data().topic)) {
+                if(data && data.history) {
+                    history = data.history;
+                } else if (data && (data.text || data.imageUrl || data.topic)) {
                     history.push({
-                        topic: snap.data().topic||'',
-                        text: snap.data().text||'',
-                        imageUrl: snap.data().imageUrl||'',
-                        updatedAt: snap.data().updatedAt||Date.now()
+                        topic: data.topic||'',
+                        text: data.text||'',
+                        imageUrl: data.imageUrl||'',
+                        updatedAt: data.updatedAt||Date.now()
                     });
                 }
                 const now = Date.now();
@@ -72,7 +59,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
                     history.unshift({topic: topic||'', text, imageUrl: imageUrl||'', updatedAt: now});
                     if(history.length > 50) history.length = 50;
                 }
-                await setDoc(docRef,{topic:topic||'', text, imageUrl:imageUrl||'', updatedAt:now, history});
+                await content(groupId,'announcement','save',{topic:topic||'', text, imageUrl:imageUrl||'', updatedAt:now, history},version,password);
                 return true;
             }
             catch(e) { console.error("Firebase write:",e); return false; }
@@ -80,11 +67,10 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
 
         window.fbDeleteAnnHistoryItem = async (groupId='fep13', timestamp) => {
             try {
-                const docRef = doc(db, groupId, "announcement");
-                const snap = await getDoc(docRef);
-                if (snap.exists() && snap.data().history) {
-                    const newHistory = snap.data().history.filter(h => h.updatedAt !== timestamp);
-                    await setDoc(docRef, { history: newHistory }, { merge: true });
+                const {data,version} = await content(groupId,'announcement','read');
+                if (data && data.history) {
+                    const newHistory = data.history.filter(h => h.updatedAt !== timestamp);
+                    await content(groupId,'announcement','save',{history:newHistory},version);
                     return true;
                 }
                 return false;
@@ -96,7 +82,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
             catch(e) { return {items:[]}; }
         };
         window.fbSetLessonAnnouncements = async (groupId='fep13', data) => {
-            try { await setDoc(doc(db,groupId,"lessonAnn"),data); return true; }
+            try { await content(groupId,'lessonAnn','save',data); return true; }
             catch(e) { return false; }
         };
         window.fbGetScheduleMods = async (groupId='fep13') => {
@@ -104,7 +90,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
             catch(e) { return {mods:[]}; }
         };
         window.fbSetScheduleMods = async (groupId='fep13', data) => {
-            try { await setDoc(doc(db,groupId,"scheduleMods"),data); return true; }
+            try { await content(groupId,'scheduleMods','save',data); return true; }
             catch(e) { return false; }
         };
 
@@ -188,74 +174,15 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
             return id;
         }
 
-        window.fbUpdateUserLastSeen = async (userId, group, extraUserInfo = null) => {
-            try {
-                if (!userId) return;
-                const deviceId = getDeviceId();
-                const { label } = detectDevice();
-                const now = Date.now();
-                const userRef = doc(db, 'users', String(userId));
-
-                let tgUser = extraUserInfo || null;
-                if (!tgUser) {
-                    try {
-                        const twa = window.Telegram?.WebApp;
-                        if (twa?.initDataUnsafe?.user?.id && String(twa.initDataUnsafe.user.id) === String(userId)) {
-                            tgUser = twa.initDataUnsafe.user;
-                        }
-                    } catch(e) {}
-                }
-                if (!tgUser) {
-                    try {
-                        const cached = JSON.parse(localStorage.getItem('tg_user_cache') || 'null');
-                        if (cached && String(cached.id) === String(userId)) {
-                            tgUser = cached;
-                        }
-                    } catch(e) {}
-                }
-
-                const snap = await getDoc(userRef);
-                const existingData = snap.exists() ? snap.data() : {};
-                const existingDevices = existingData.devices || [];
-                const firstSeen = existingData.first_seen || existingData.created_at || now;
-
-                const otherDevices = existingDevices.filter(d => d.id !== deviceId);
-                const updatedDevices = [
-                    ...otherDevices,
-                    { id: deviceId, label, last_seen: now }
-                ];
-
-                const firstName = (tgUser?.first_name || existingData.first_name || '').trim();
-                const lastName = (tgUser?.last_name || existingData.last_name || '').trim();
-                const rawUsername = (tgUser?.username || existingData.username || '').replace(/^@/, '').trim();
-                const fullName = [firstName, lastName].filter(Boolean).join(' ') || (rawUsername ? `@${rawUsername}` : '');
-                const displayName = rawUsername
-                    ? (fullName && fullName !== `@${rawUsername}` ? `${fullName} (@${rawUsername})` : `@${rawUsername}`)
-                    : (fullName || 'Користувач');
-
-                const updatePayload = {
-                    id: String(userId),
-                    last_seen: now,
-                    last_seen_web: now,
-                    first_seen: firstSeen,
-                    group: group || existingData.group || 'fep13',
-                    devices: updatedDevices,
-                };
-
-                if (firstName) updatePayload.first_name = firstName;
-                if (lastName) updatePayload.last_name = lastName;
-                if (rawUsername) updatePayload.username = rawUsername;
-                if (fullName) {
-                    updatePayload.name = fullName;
-                    updatePayload.full_name = fullName;
-                }
-                if (displayName) updatePayload.display_name = displayName;
-                const photoUrl = tgUser?.photo_url || existingData.photo_url || '';
-                if (photoUrl) updatePayload.photo_url = photoUrl;
-
-                await setDoc(userRef, updatePayload, { merge: true });
-                localStorage.setItem('app_first_reg_date', String(firstSeen));
-            } catch(e) { console.error('fbUpdateUserLastSeen error:', e); }
+        window.fbUpdateUserLastSeen = async (userId, group, user = {}) => {
+            const {first_name, last_name, username, photo_url} = user;
+            const name = [first_name,last_name].filter(Boolean).join(' ');
+            const display_name = username ? (name ? name+' (@'+username+')' : '@'+username) : name;
+            const info = {first_name,last_name,username,photo_url,name,full_name:name,display_name};
+            return fetch(getDekanatWorkerUrl()+'/api/profile?userId='+encodeURIComponent(userId), {
+                method:'POST',cache:'no-store',headers:getClientAuthHeaders({'Content-Type':'application/json'}),
+                body:JSON.stringify({group,deviceId:getDeviceId(),label:detectDevice().label,info})
+            });
         };
 
         window.fbUnlinkDevice = (userId, deviceId) =>
