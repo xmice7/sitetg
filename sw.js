@@ -12,14 +12,14 @@
       ╚═════════╝               
 */
 
-const CACHE_NAME = 'fep-schedule-v20-system';
+const CACHE_NAME = 'fep-schedule-v21-styles';
 const OFFLINE_PAGE = './index.html';
 
 const PRECACHE_URLS = [
-    './',
     './index.html',
     './manifest.json',
     './script.js',
+    './app.css',
     './admin-system.js',
     './firebase-client.js',
     './logo-96.png',
@@ -36,19 +36,14 @@ const NETWORK_ONLY_PATTERNS = [
     'firebase.googleapis.com'
 ];
 
-self.addEventListener('install', (event) => {
-    event.waitUntil(
-        caches.open(CACHE_NAME).then((cache) =>
-            Promise.allSettled(
-                PRECACHE_URLS.map((url) =>
-                    cache.add(url).catch((e) => {
-                        console.warn('[SW] Не вдалось закешувати:', url, e.message);
-                    })
-                )
-            )
-        )
-    );
-    event.waitUntil(self.skipWaiting());
+self.addEventListener('install', event => {
+    event.waitUntil((async () => {
+        const cache = await caches.open(CACHE_NAME);
+        // Keep the previous shell if even one required local file is missing.
+        await cache.addAll(PRECACHE_URLS.filter(url => url.startsWith('./')));
+        await Promise.allSettled(PRECACHE_URLS.filter(url => url.startsWith('https:')).map(url=>cache.add(url)));
+        await self.skipWaiting();
+    })());
 });
 
 self.addEventListener('activate', (event) => {
@@ -67,19 +62,11 @@ self.addEventListener('activate', (event) => {
     event.waitUntil(self.clients.claim());
 });
 
-async function getCachedIndex(request) {
-    return (
-        (await caches.match(request)) ||
-        (await caches.match(OFFLINE_PAGE)) ||
-        (await caches.match('./index.html')) ||
-        (await caches.match('/index.html')) ||
-        (await caches.match('./')) ||
-        (await caches.match('/'))
-    );
+async function getCachedIndex() {
+    const cache = await caches.open(CACHE_NAME);
+    return cache.match(OFFLINE_PAGE);
 }
 
-// Instant Stale-While-Revalidate navigation: opens in ~10ms from cache even on weak/spotty mobile signal,
-// while refreshing index.html silently in the background for next visit!
 async function handleNavigation(request, event) {
     const cachedResponse = await getCachedIndex(request);
 
@@ -111,11 +98,11 @@ async function handleNavigation(request, event) {
 
 // Local assets handler: Stale-While-Revalidate
 async function handleLocalAsset(request, event) {
-    const cached = await caches.match(request);
+    const current = await caches.open(CACHE_NAME);
+    const cached = await current.match(request);
     const networkPromise = fetch(request).then(async (response) => {
         if (response && response.ok) {
-            const cache = await caches.open(CACHE_NAME);
-            await cache.put(request, response.clone());
+            await current.put(request, response.clone()).catch(()=>{});
         }
         return response;
     }).catch(() => null);
@@ -173,7 +160,7 @@ async function handleExternalAsset(request) {
 self.addEventListener('fetch', (event) => {
     const { request } = event;
 
-    if (request.method !== 'GET') return;
+    if (request.method !== 'GET' || request.headers.has('Authorization') || request.headers.has('X-Telegram-Init-Data')) return;
 
     const isNetworkOnly = NETWORK_ONLY_PATTERNS.some((p) => request.url.includes(p));
     if (isNetworkOnly) {
@@ -195,13 +182,13 @@ self.addEventListener('fetch', (event) => {
 
     if (url.hostname.endsWith('.workers.dev')) {
         const publicRoute = ['/groups','/teachers','/schedule','/teacher-schedule'].includes(url.pathname);
-        if (publicRoute && !request.headers.has('Authorization') && !request.headers.has('X-Telegram-Init-Data'))
+        if (publicRoute)
             event.respondWith(handleApiRequest(request));
         return;
     }
 
     const isLocalAsset = url.origin === self.location.origin &&
-        (url.pathname.endsWith('.js') || url.pathname.endsWith('.json') || url.pathname.endsWith('.png') || url.pathname.endsWith('.webp'));
+        (url.pathname.endsWith('.css') || url.pathname.endsWith('.js') || url.pathname.endsWith('.json') || url.pathname.endsWith('.png') || url.pathname.endsWith('.webp'));
     if (isLocalAsset) {
         event.respondWith(handleLocalAsset(request, event));
         return;

@@ -96,7 +96,7 @@ test('service worker never caches private API responses or admin data',async()=>
 test('all inline scripts compile and required PWA assets exist',()=>{
   const html=fs.readFileSync('index.html','utf8');
   for (const m of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) new vm.Script(m[1]);
-  for(const file of ['firebase-client.js','admin-system.js','script.js','manifest.json','icon-192.png']) {
+  for(const file of ['app.css','firebase-client.js','admin-system.js','script.js','manifest.json','icon-192.png']) {
     assert.ok(fs.existsSync(file));
     assert.ok(fs.readFileSync('sw.js','utf8').includes(file));
   }
@@ -157,4 +157,31 @@ test('admin stats renderer uses text nodes and clears counters on lost access',a
   await loadSystem(root,async()=>new Response(null,{status:403}));
   assert.equal(nodes.dl.items.length,0);
   assert.equal(nodes.button.disabled,false);
+});
+
+test('installed app serves the shell and CSS offline without storing a login URL', async()=>{
+  const handlers={}, items=new Map(), base='https://example.org/sitetg/';
+  const key=r=>new URL(r.url || r,base).href;
+  const self={location:new URL(base+'sw.js'), addEventListener:(k,v)=>handlers[k]=v,skipWaiting:async()=>{}};
+  const cache={
+    async addAll(files){for(const name of files) items.set(key(name),new Response(fs.readFileSync(name)));},
+    async add(){throw Error('offline')},
+    async match(request){return items.get(key(request))?.clone()}
+  };
+  const caches={open:async()=>cache};
+  vm.runInNewContext(fs.readFileSync('sw.js','utf8'), {self,URL,caches,fetch:async()=>{throw Error('offline')}});
+  const tasks=[];
+  const waitUntil=p=>tasks.push(p);
+  handlers.install({waitUntil});
+  await Promise.all(tasks);
+  const open=async(path,mode)=>{
+    let response;
+    handlers.fetch({request:{url:base+path,method:'GET',headers:new Headers(),mode},
+      respondWith(p){response=p},waitUntil});
+    return (await response).text();
+  };
+  assert.match(await open('','navigate'),/app.css/);
+  assert.match(await open('app.css','no-cors'),/system-stats/);
+  assert.match(await open('?tg_token=mock','navigate'),/app.css/);
+  assert.ok(![...items.keys()].some(url=>url.includes('tg_token')));
 });

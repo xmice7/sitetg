@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
-const source = fs.readFileSync(__dirname + '/worker.js', 'utf8').replace(/^import \* as .*$/gm, '');
+const source = fs.readFileSync(__dirname + '/worker.js', 'utf8').replace(/^import .*$/gm, '');
 const row = (...values) => '<tr>' + values.map(v => '<td>' + v + '</td>').join('') + '</tr>';
 const first = ['Алгоритми і структури даних', 'Бази даних', 'Вища математика', 'Всесвіт кіно',
   'Іноземна мова', 'Основи національного спротиву', 'Патерни проектування', 'Функціональне програмування'];
@@ -16,7 +16,7 @@ const planHtml = 'на 2026/2027 навчальний рік<table>' + row('1 п
 function setup() {
   const calls = [];
   const options = ['Бази даних (ч.2)', 'Відеоконтент соцмереж', ...first, 'Курсова робота'];
-  const ctx = {system:require('./system.mjs'),login:require('./login.mjs'),
+  const ctx = {...require('./grades-parser.mjs'),system:require('./system.mjs'),login:require('./login.mjs'),
     console, URL, URLSearchParams, TextEncoder, TextDecoder, AbortSignal, crypto,
     planHtml, calls, date: {year: 2026, month: 12, day: 19},
     async fetch(url, init) {
