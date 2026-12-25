@@ -534,8 +534,9 @@ export function parseSubjectMarksHtml(html, optText, escSurname) {
   let summaryAbsences = 0;
 
   // Check format 1: new Dekanat v5.4 student-view (#mMarksStudent)
-  if (html.includes('id="mMarksStudent"')) {
-    const totalMatch = html.match(/(?:Сума балів|Підсумковий бал)[^<]*:\s*<strong[^>]*>([\d.,]+)<\/strong>/i);
+  if (/id=["']mMarksStudent["']/i.test(html)) {
+    const finalMatch = html.match(/Підсумковий бал[^<]*:\s*<strong[^>]*>\s*([\d.,]+)/i);
+    const totalMatch = finalMatch || html.match(/Сума балів[^<]*:\s*<strong[^>]*>\s*([\d.,]+)/i);
     if (totalMatch) total = parseFloat(totalMatch[1].replace(',', '.'));
 
     const absenceMatch = html.match(/(?:Пропусків всього|Пропусків невиправданих)[^<]*:\s*<strong[^>]*>(\d+)<\/strong>/i);
@@ -585,7 +586,7 @@ export function parseSubjectMarksHtml(html, optText, escSurname) {
         }
       }
     }
-    return { matched: true, teacher, grades, total, summaryAbsences };
+    return { matched: true, teacher, grades, total, summaryAbsences, finalReported: Boolean(finalMatch && total > 0) };
   }
 
   // Check format 2: legacy group-matrix view (#mMarks)

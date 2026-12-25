@@ -1,3 +1,4 @@
+import { journalTotals } from './grade-totals.mjs';
 import * as adaptive from './adaptive.mjs';
 import * as reconnect from './reconnect.mjs';
 import * as availability from './availability.mjs';
@@ -462,13 +463,13 @@ async function handleDekanatRoutes(request, env, ctx) {
         (SELECT checked FROM grade_success WHERE cache_key=?) AS checked FROM portal_health WHERE id=1`)
         .bind('dekanat_cache:'+sUid).first();
       lastComplete=Math.max(lastComplete,status?.checked||0);
-      if (status?.state==='down') return json({ok:true,data:cached.data,userName:user_name,
+      if (status?.state==='down') return json({ok:true,data:journalTotals(cached.data),userName:user_name,
         dekanatToken,cached:true,offline:true,lastSync:lastComplete});
     }
     if (!body.user_pwd && !forceRefresh && cached && cached.data && cached.data.absencesVersion === 2 && (Date.now() - lastComplete < CACHE_TTL_MS)) {
       return json({
         ok: true,
-        data: cached.data,
+        data: journalTotals(cached.data),
         userName: user_name,
         dekanatToken,
         cached: true,
@@ -527,7 +528,7 @@ async function handleDekanatRoutes(request, env, ctx) {
       }
 
       if (freshData.partialFetch && cached && !cached.data.partialFetch)
-        return json({ok:true,data:cached.data,userName:user_name,dekanatToken,cached:true,offline:true,lastSync:lastComplete});
+        return json({ok:true,data:journalTotals(cached.data),userName:user_name,dekanatToken,cached:true,offline:true,lastSync:lastComplete});
       return json({
         ok: true,
         data: freshData,
@@ -543,7 +544,7 @@ async function handleDekanatRoutes(request, env, ctx) {
       if (cached && cached.data) {
         return json({
           ok: true,
-          data: cached.data,
+          data: journalTotals(cached.data),
           userName: user_name,
           dekanatToken,
           cached: true,
@@ -816,6 +817,7 @@ async function handleRequest(request, env, ctx) {
         const users = connectedIds.map(uid => {
           const dir = dirMap.get(uid);
           const cached = cacheMap.get(uid);
+          const scores = journalTotals(cached?.data);
           const studentName = String(cached?.data?.studentName || '').trim();
           const dirName = String(dir?.name || '').trim();
           return {
@@ -825,7 +827,7 @@ async function handleRequest(request, env, ctx) {
             username: dir?.username || '',
             photo_url: dir?.photo_url || '',
             group: cached?.data?.group || dir?.group || '',
-            average: cached?.data?.weightedAverage || cached?.data?.average || null,
+            average: scores?.weightedAverage || scores?.average || null,
             totalAbsences: typeof cached?.data?.totalAbsences === 'number' ? cached.data.totalAbsences : null,
             subjectsCount: Array.isArray(cached?.data?.subjects) ? cached.data.subjects.length : null,
             lastSync: cached?.ts || 0
@@ -863,7 +865,7 @@ async function handleRequest(request, env, ctx) {
         return json({
           ok: true,
           userId: targetUid,
-          data: cached.data,
+          data: journalTotals(cached.data),
           cached: true,
           lastSync: cached.ts || 0
         });
@@ -888,7 +890,7 @@ async function handleRequest(request, env, ctx) {
           return json({
             ok: true,
             userId: targetUid,
-            data: cached.data,
+            data: journalTotals(cached.data),
             cached: true,
             offline: true,
             lastSync: cached.ts || 0
@@ -917,7 +919,7 @@ async function handleRequest(request, env, ctx) {
             return json({
               ok: true,
               userId: targetUid,
-              data: cached.data,
+              data: journalTotals(cached.data),
               cached: true,
               offline: true,
               staleAuth: true,
@@ -930,7 +932,7 @@ async function handleRequest(request, env, ctx) {
           return json({
             ok: true,
             userId: targetUid,
-            data: cached.data,
+            data: journalTotals(cached.data),
             cached: true,
             offline: true,
             lastSync: cached.ts || 0

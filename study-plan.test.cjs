@@ -35,7 +35,8 @@ function setup() {
       } else if (init.method === 'POST' && !u.searchParams.has('n')) {
         const id = new URLSearchParams(init.body).get('prt');
         calls.push(options[Number(id)-1]);
-        html = ctx.emptyCourse && options[Number(id)-1] === 'Курсова робота' ? 'empty' : '<table id="mMarksStudent">' + row('10.12.2026', 'Лаб', '5') + '</table>';
+        if (ctx.journal && options[Number(id)-1] === first[0]) html = ctx.journal;
+        else html = ctx.emptyCourse && options[Number(id)-1] === 'Курсова робота' ? 'empty' : '<table id="mMarksStudent">' + row('10.12.2026', 'Лаб', '5') + '</table>';
       }
       return new Response(html);
     }
@@ -202,5 +203,21 @@ test('only a supervisor named on the coursework row is shown', async () => {
     const course = (await api.sync()).subjects.at(-1);
     if (name === 'Supervisor') assert.match(renderCard(course), /👨‍🏫 Supervisor/);
     else assert.doesNotMatch(renderCard(course), /subject-grade-teacher|👨‍🏫/);
+  }
+});
+
+test('journal adds the exam to the semester subtotal, recalculates GPA and never doubles a final',async()=>{
+  const api=setup();
+  const table='<table id="mMarksStudent">'+row('10.12.2026','Лаб','37')+row('18.12.2026','Екз','35','35')+'</table>';
+  api.journal='Сума балів: <strong>37</strong>'+table;
+  const firstResult=await api.sync();
+  const s=firstResult.subjects[0];
+  assert.deepEqual([s.semesterPoints,s.examPoints,s.total,s.ects],[37,35,72,'C']);
+  assert.equal(firstResult.average,'13.4');
+  assert.equal(firstResult.weightedAverage,((72*4.5+5*30)/34.5).toFixed(2));
+  for(const heading of ['Сума балів: <strong>72</strong>','','Сума балів: <strong>37</strong> Підсумковий бал: <strong>72</strong>']){
+    api.journal=heading+table;
+    const fresh=await api.sync(firstResult);
+    assert.equal(fresh.subjects[0].total,72);
   }
 });

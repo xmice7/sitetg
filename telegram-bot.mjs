@@ -1,3 +1,4 @@
+import { journalTotals } from './grade-totals.mjs';
 import * as reconnect from './reconnect.mjs';
 import { googleFetch } from './google.mjs';
 import { checkKvBlocked, globalSafeKvPut, globalSafeKvGet, handleKvError } from './kv.mjs';
@@ -812,6 +813,7 @@ async function handleTelegramUpdate(request, env, ctx, { syncGradeNotifications,
     };
 
     const formatGrades = (gradesData, prefs) => {
+      gradesData = journalTotals(gradesData);
       const student = gradesData?.studentName || "Студент";
       const group = gradesData?.group || prefs?.group || "";
       const avg = gradesData?.average || "0";

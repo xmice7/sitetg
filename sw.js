@@ -12,7 +12,7 @@
       ╚═════════╝               
 */
 
-const CACHE_NAME = 'fep-schedule-v32-oled-dark';
+const CACHE_NAME = 'fep-schedule-v33-exam-totals';
 const OFFLINE_PAGE = './index.html';
 
 const PRECACHE_URLS = [
@@ -28,6 +28,7 @@ const PRECACHE_URLS = [
     './ui/groups.js',
     './ui/custom-lessons.js',
     './ui/absences.js',
+    './grade-totals.mjs',
     './admin-system.js',
     './admin-journal.js',
     './firebase-client.js',
@@ -197,7 +198,7 @@ self.addEventListener('fetch', (event) => {
     }
 
     const isLocalAsset = url.origin === self.location.origin &&
-        (url.pathname.endsWith('.css') || url.pathname.endsWith('.js') || url.pathname.endsWith('.json') || url.pathname.endsWith('.png') || url.pathname.endsWith('.webp'));
+        (url.pathname.endsWith('.css') || url.pathname.endsWith('.js') || url.pathname.endsWith('.mjs') || url.pathname.endsWith('.json') || url.pathname.endsWith('.png') || url.pathname.endsWith('.webp'));
     if (isLocalAsset) {
         event.respondWith(handleLocalAsset(request, event));
         return;

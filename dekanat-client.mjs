@@ -1,3 +1,4 @@
+import { subjectScore, gradeLetter, journalTotals } from './grade-totals.mjs';
 import { getKyivDateParts } from './schedule.mjs';
 import { isCoursework, extractStudentName, extractStudentDossier, parseStudyPlan, planKey, stripTags, matchPlanOptions, parseSubjectMarksHtml, parseCourseworkScore } from './grades-parser.mjs';
 import { win1251Decoder, encodeForm } from './dekanat-encoding.mjs';
@@ -220,7 +221,8 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
   for (const row of studyPlan.subjects) {
     const old = previous.get(planKey(row.subject));
     subjectMap.set(row.subject, {
-      ...row, total: old?.total || 0, ects: old?.ects || '',
+      ...row, ...(old?.examPoints != null ? {examPoints:old.examPoints,semesterPoints:old.semesterPoints} : {}),
+      total: old?.total || 0, ects: old?.ects || '',
       grades: old?.grades || [], absencesCount: old?.absencesCount || 0
     });
   }
@@ -229,21 +231,13 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
   const applyParsedSubject = (opt, parsed) => {
     if (!parsed || !parsed.matched) return;
     const { teacher, grades, summaryAbsences } = parsed;
-    let total = parsed.total || 0;
-
-    const sumGrades = grades.reduce((acc, g) => (!g.isAbsence && typeof g.value === 'number') ? acc + g.value : acc, 0);
-    if (total === 0 && sumGrades > 0) {
-      total = Math.round(sumGrades * 10) / 10;
+    const score = subjectScore(parsed);
+    let total = score.total || 0;
+    if (!total) {
+      const sum = grades.reduce((acc,g) => !g.isAbsence && typeof g.value === 'number' ? acc + g.value : acc, 0);
+      total = Math.round(sum * 100) / 100;
     }
-
-    let ects = "";
-    if (total >= 90) ects = "A";
-    else if (total >= 81) ects = "B";
-    else if (total >= 71) ects = "C";
-    else if (total >= 61) ects = "D";
-    else if (total >= 51) ects = "E";
-    else if (total >= 35) ects = "FX";
-    else if (total > 0) ects = "F";
+    const ects = gradeLetter(total);
 
     const calculatedAbsences = grades.filter(g => g.isAbsence || g.value === 'Н' || g.value === 'н').length;
     const absencesCount = Math.max(calculatedAbsences, summaryAbsences);
@@ -276,6 +270,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
         ? { teacher: existing.supervisor, supervisor: existing.supervisor }
         : { teacher: teacher || existing.teacher || "—" }),
       credits: existing.credits || null,
+      ...(score.examPoints != null ? {examPoints:score.examPoints,semesterPoints:score.semesterPoints} : {}),
       total: total > 0 ? total : (existing.total || 0),
       ects: ects || existing.ects || "",
       grades,
@@ -427,24 +422,7 @@ async function fetchDekanatGrades(user_name, user_pwd, options = {}) {
     }
   }
 
-  const subjects = [...subjectMap.values()];
-
-  // 3. Calculate simple average and ECTS-weighted scholarship rating over graded subjects
-  const gradedSubjects = subjects.filter(s => s.total > 0);
-  const average = gradedSubjects.length
-    ? (gradedSubjects.reduce((sum, s) => sum + s.total, 0) / gradedSubjects.length).toFixed(1)
-    : "0.0";
-
-  let weightedSum = 0;
-  let totalCredits = 0;
-  for (const s of gradedSubjects) {
-    const cr = Number(s.credits) || 0;
-    if (cr > 0) {
-      weightedSum += s.total * cr;
-      totalCredits += cr;
-    }
-  }
-  const weightedAverage = totalCredits > 0 ? (weightedSum / totalCredits).toFixed(2) : null;
+  const {subjects, average, weightedAverage} = journalTotals({subjects:[...subjectMap.values()]}, true);
 
   // Merge dossier
   if (!homeDossier.group && grp) homeDossier.group = grp;

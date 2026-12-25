@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const modules = [
   'http', 'kv', 'worker-cache', 'dekanat-encoding', 'schedule',
-  'dekanat-client', 'grade-history', 'web-push', 'auth', 'firestore-users', 'telegram-bot'
+  'grade-totals', 'dekanat-client', 'grade-history', 'web-push', 'auth', 'firestore-users', 'telegram-bot'
 ];
 module.exports = [...modules.map(name => name + '.mjs'), 'worker.js']
   .map(file => fs.readFileSync(path.join(__dirname, file), 'utf8')

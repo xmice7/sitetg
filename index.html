@@ -137,6 +137,7 @@
         window.fbUnlinkUser = async () => false;
         window.fbUnlinkDevice = async () => false;
     </script>
+    <script type="module" src="./grade-totals.mjs"></script>
     <script type="module" src="./firebase-client.js"></script>
     <link rel="stylesheet" href="./app.css">
 </head>
@@ -3721,6 +3722,7 @@ function renderSubjectCard(s, idx = 0) {
                 <div class="subject-progress-fill" style="width:${progressWidth}%;background:${progressColor};"></div>
             </div>
             <div class="subject-grade-details">
+                ${s.examPoints > 0 && s.semesterPoints != null ? `<div class="exam-score-split">Семестр: ${Number(s.semesterPoints)} + Іспит: ${Number(s.examPoints)} = <strong>${total} / 100</strong></div>` : ''}
                 ${targetsHtml}
                 <div style="font-size:11px;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;">Журнал оцінок та відвідування:</div>
                 <div class="grade-events-timeline">
@@ -4172,7 +4174,8 @@ function initDekanatGrades() {
         const month = part('month');
         const year = part('year') - (month < 9 ? 1 : 0);
         const semester = month >= 9 || month === 1 || (month === 2 && part('day') < 8) ? 1 : 2;
-        return plan.year === year && plan.semester === semester ? data : null;
+        if (plan.year !== year || plan.semester !== semester) return null;
+        return typeof window !== 'undefined' && window.journalTotals ? window.journalTotals(data) : data;
     }
 
     function updateCardPreview() {

@@ -3292,3 +3292,6 @@ input[type=range].hue-slider::-moz-range-thumb {
     #grades-invite-open span:first-child {display:none}
     #grades-invite-open, #grades-invite-open strong {font-size:11px}
 }
+
+.exam-score-split {font-size:13px;font-weight:600;line-height:1.5;margin:0 0 10px;color:var(--text-main);font-variant-numeric:tabular-nums}
+.exam-score-split strong {color:var(--accent-green)}
